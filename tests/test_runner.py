@@ -106,3 +106,13 @@ def test_cli_bad_config_exits_with_error(tmp_path):
     )
     assert proc.returncode != 0
     assert "unknown key" in proc.stderr
+
+
+def test_make_scheduler_passes_params():
+    s = make_scheduler("sjf", starvation_threshold=25.0)
+    assert s.starvation_threshold == 25.0
+
+
+def test_make_scheduler_bad_param_raises():
+    with pytest.raises(ValueError, match="Invalid parameters for scheduler 'fifo'"):
+        make_scheduler("fifo", starvation_threshold=25.0)

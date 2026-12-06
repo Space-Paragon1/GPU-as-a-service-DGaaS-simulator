@@ -240,7 +240,8 @@ def main(argv: Optional[List[str]] = None) -> pd.DataFrame:
                         f" seed=[dim]{wl.seed}[/dim]"
                     ),
                 )
-                rows.append(run_one(sch, cfg.total_gpus, wl).summary)
+                params = cfg.scheduler_params.get(sch)
+                rows.append(run_one(sch, cfg.total_gpus, wl, scheduler_params=params).summary)
                 progress.advance(task)
 
     df = pd.DataFrame(rows)

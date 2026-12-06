@@ -59,14 +59,21 @@ class RunResult:
     summary: Dict[str, Any]
 
 
-def make_scheduler(name: str) -> SchedulerBase:
-    """Instantiate a scheduler by its registry key (e.g. ``"backfill"``)."""
+def make_scheduler(name: str, **params: Any) -> SchedulerBase:
+    """
+    Instantiate a scheduler by its registry key (e.g. ``"backfill"``), passing
+    ``params`` to its constructor (e.g. ``starvation_threshold=50``).
+    """
     try:
-        return SCHEDULERS[name]()
+        cls = SCHEDULERS[name]
     except KeyError:
         raise ValueError(
             f"Unknown scheduler '{name}'. Valid options: {list(SCHEDULERS)}"
         ) from None
+    try:
+        return cls(**params)
+    except TypeError as e:
+        raise ValueError(f"Invalid parameters for scheduler '{name}': {e}") from None
 
 
 def percentile(xs: Sequence[float], p: float) -> Optional[float]:
@@ -111,9 +118,14 @@ def run_one(
     total_gpus: int,
     workload: WorkloadConfig,
     end_time: Optional[float] = None,
+    scheduler_params: Optional[Dict[str, Any]] = None,
 ) -> RunResult:
-    """Generate the workload, simulate it under ``scheduler`` and summarize the run."""
-    sched = make_scheduler(scheduler)
+    """
+    Generate the workload, simulate it under ``scheduler`` and summarize the run.
+
+    ``scheduler_params`` are passed to the scheduler's constructor.
+    """
+    sched = make_scheduler(scheduler, **(scheduler_params or {}))
     jobs = generate_synthetic(workload)
     cluster = GPUCluster(total_gpus=total_gpus)
     metrics = MetricsCollector()

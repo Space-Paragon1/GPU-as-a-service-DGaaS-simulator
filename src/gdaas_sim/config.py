@@ -11,6 +11,8 @@ loads: [0.5, 0.7, 0.85, 0.95]   # offered load (rho); or give arrival_rates inst
 workload:                       # optional WorkloadConfig overrides
   n_tenants: 3
   duration_mean: 10.0
+scheduler_params:               # optional constructor arguments per scheduler
+  sjf: {starvation_threshold: 50}
 outdir: experiments/out
 """
 from __future__ import annotations
@@ -45,11 +47,12 @@ class ExperimentConfig:
     loads: Optional[List[float]] = None
     arrival_rates: Optional[List[float]] = None
     workload: Dict[str, Any] = field(default_factory=dict)
+    scheduler_params: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     outdir: str = "experiments/out"
 
     def __post_init__(self) -> None:
         # Imported here: the runner imports this module's package
-        from gdaas_sim.runner import SCHEDULERS
+        from gdaas_sim.runner import SCHEDULERS, make_scheduler
 
         if self.loads is not None and self.arrival_rates is not None:
             raise ValueError("Set either 'loads' or 'arrival_rates', not both")
@@ -72,6 +75,11 @@ class ExperimentConfig:
         points = self.loads if self.loads is not None else self.arrival_rates
         if not points or any(p <= 0 for p in points):
             raise ValueError("loads / arrival_rates must be a non-empty list of values > 0")
+
+        for name, params in self.scheduler_params.items():
+            if not isinstance(params, dict):
+                raise ValueError(f"scheduler_params.{name} must be a mapping, got {params!r}")
+            make_scheduler(name, **params)  # raises ValueError for a bad name or argument
 
         valid = {f.name for f in fields(WorkloadConfig)} - _SWEEP_FIELDS
         bad = sorted(set(self.workload) - valid)
