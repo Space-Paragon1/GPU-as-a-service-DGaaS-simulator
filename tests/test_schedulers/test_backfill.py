@@ -158,8 +158,9 @@ def test_shadow_time_with_multiple_running_jobs():
     _start(s, r2, now=0.0)
     _start(s, r3, now=0.0)
 
-    shadow = s._compute_shadow_time(available_gpus=0, pivot_gpus=6)
+    shadow, extra = s._compute_reservation(now=0.0, available_gpus=0, pivot_gpus=6)
     assert shadow == pytest.approx(10.0)
+    assert extra == 0
 
 
 def test_shadow_time_met_at_first_release():
@@ -174,5 +175,88 @@ def test_shadow_time_met_at_first_release():
     _start(s, r1, now=0.0)
     _start(s, r2, now=0.0)
 
-    shadow = s._compute_shadow_time(available_gpus=2, pivot_gpus=4)
+    shadow, extra = s._compute_reservation(now=0.0, available_gpus=2, pivot_gpus=4)
     assert shadow == pytest.approx(5.0)
+    assert extra == 0
+
+
+def test_reservation_counts_jobs_ending_at_shadow_time():
+    """Two jobs ending at t=5 both free GPUs at the shadow time."""
+    s = EASYBackfillScheduler()
+    _start(s, j("r1", duration=5.0, gpus=2))
+    _start(s, j("r2", duration=5.0, gpus=2))
+    shadow, extra = s._compute_reservation(now=0.0, available_gpus=0, pivot_gpus=2)
+    assert shadow == pytest.approx(5.0)
+    assert extra == 2
+
+
+# -----------------------------------------------------------------------
+# Second EASY rule: backfill past the shadow time on the pivot's spare GPUs
+# -----------------------------------------------------------------------
+
+def _extra_gpu_setup():
+    """
+    8 GPUs: a running job holds 4 until t=10, so 4 are free now.
+    Pivot needs 6 → shadow_time = 10, when 8 are free → 2 extra GPUs.
+    """
+    s = EASYBackfillScheduler()
+    _start(s, j("running", duration=10.0, gpus=4))
+    s.on_job_arrival(j("pivot", duration=5.0, gpus=6), now=0.0)
+    return s
+
+
+def test_long_job_backfills_on_extra_gpus():
+    s = _extra_gpu_setup()
+    s.on_job_arrival(j("long_narrow", duration=50.0, gpus=2), now=0.0)
+    result = s.pick_next(now=0.0, available_gpus=4)
+    assert result is not None and result.job_id == "long_narrow"
+
+
+def test_long_job_wider_than_extra_gpus_blocked():
+    s = _extra_gpu_setup()
+    s.on_job_arrival(j("long_wide", duration=50.0, gpus=3), now=0.0)
+    assert s.pick_next(now=0.0, available_gpus=4) is None
+
+
+def test_extra_gpus_used_up_after_one_backfill():
+    """Once the spare GPUs are taken by a long job, the next long job must wait."""
+    s = _extra_gpu_setup()
+    first = j("long_1", duration=50.0, gpus=2)
+    second = j("long_2", duration=50.0, gpus=2)
+    s.on_job_arrival(first, now=0.0)
+    s.on_job_arrival(second, now=0.0)
+
+    assert s.pick_next(now=0.0, available_gpus=4).job_id == "long_1"
+    _start(s, first, now=0.0)
+    # 2 GPUs free now, but all 8 are needed at t=10 (6 pivot + 2 long_1)
+    assert s.pick_next(now=0.0, available_gpus=2) is None
+
+
+# -----------------------------------------------------------------------
+# Planning uses runtime estimates, not true durations
+# -----------------------------------------------------------------------
+
+def test_candidate_judged_on_estimate():
+    """A job that would really finish in time is not backfilled if its estimate says otherwise."""
+    s = EASYBackfillScheduler()
+    _start(s, j("running", duration=10.0, gpus=3))
+    s.on_job_arrival(j("pivot", duration=5.0, gpus=4), now=0.0)
+    s.on_job_arrival(
+        Job("overestimated", 0.0, duration=3.0, gpus_required=1, estimated_duration=20.0),
+        now=0.0,
+    )
+    assert s.pick_next(now=0.0, available_gpus=1) is None
+
+
+def test_shadow_time_uses_running_job_estimate():
+    s = EASYBackfillScheduler()
+    _start(s, Job("running", 0.0, duration=5.0, gpus_required=4, estimated_duration=12.0))
+    shadow, _ = s._compute_reservation(now=0.0, available_gpus=0, pivot_gpus=4)
+    assert shadow == pytest.approx(12.0)
+
+
+def test_job_running_past_estimate_treated_as_ending_now():
+    s = EASYBackfillScheduler()
+    _start(s, Job("late", 0.0, duration=20.0, gpus_required=4, estimated_duration=5.0))
+    shadow, _ = s._compute_reservation(now=8.0, available_gpus=0, pivot_gpus=4)
+    assert shadow == pytest.approx(8.0)

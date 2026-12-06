@@ -1,11 +1,11 @@
 {
   "backfill": {
-    "avg_slowdown": 1.9025662828461325,
-    "avg_wait": 5.467993831715923,
-    "jain_slowdown": 0.9940157118119793,
+    "avg_slowdown": 1.853263358021269,
+    "avg_wait": 4.779941649785105,
+    "jain_slowdown": 0.9965201321781748,
     "jobs_finished": 400,
-    "max_wait": 26.55112409033842,
-    "p95_wait": 21.620388671730925,
+    "max_wait": 24.90768421295064,
+    "p95_wait": 20.136222303216254,
     "sim_end_time": 533.8033101001807,
     "sla_deadline_violations": 31,
     "sla_wait_violations": 36,
