@@ -1,6 +1,6 @@
 # GDaaS Simulator Roadmap
 
-Plan for taking the simulator from v0.2.0 to a finished v1.0. Last reviewed 2026-12-05.
+Plan for taking the simulator from v0.2.0 to a finished v1.0. Last updated 2026-12-06.
 
 ## Where things stand
 
@@ -15,6 +15,11 @@ failure modes. Those have to be fixed before new features are worth building on 
 ### Findings from the review
 
 Measured on 16 GPUs, 800 jobs, seed 1, unless noted.
+
+**Status (2026-12-06):** Phases 0 and 1 fixed #1–#6, #11, #12 and #14 (except the LICENSE), and the
+README half of #9. #13 is fixed apart from per-run output directories (Phase 4). #8 is now visible
+through the `max_wait` metric; the fix for it is in Phase 2, along with #7, #10 and the Fair Share
+semantics from #9. The test suite now has 199 tests at 98% coverage.
 
 | # | Problem | Evidence | Where |
 |---|---------|----------|-------|
@@ -43,12 +48,12 @@ Sizes: **S** = an hour or two, **M** = about a day, **L** = several days.
 
 Cleanup so every later change gets tested and linted automatically.
 
-- [ ] **S** Add `[build-system]` to `pyproject.toml`, add `__init__.py` to each subpackage, and keep the version in one place (`__init__.__version__`, read by the CLI and banner)
-- [ ] **S** Fix the 31 ruff errors (`ruff check --fix` handles 19 of them)
-- [ ] **S** GitHub Actions: `pytest` + `ruff` on Python 3.10, 3.11, 3.12
-- [ ] **S** Tests for `config.py`, including that an unknown key or bad file raises an error
-- [ ] **S** Add a LICENSE
-- [ ] **S** README fixes: Fair Share description (#9), bug count, drop the "132 passed" literal, link to this roadmap
+- [x] **S** Add `[build-system]` to `pyproject.toml`, add `__init__.py` to each subpackage, and keep the version in one place (`__init__.__version__`, read by the CLI and banner)
+- [x] **S** Fix the 31 ruff errors (`ruff check --fix` handles 19 of them)
+- [x] **S** GitHub Actions: `pytest` + `ruff` on Python 3.10, 3.11, 3.12
+- [x] **S** Tests for `config.py`, including that an unknown key or bad file raises an error
+- [ ] **S** Add a LICENSE *(waiting on a choice of license)*
+- [x] **S** README fixes: Fair Share description (#9), bug count, drop the "132 passed" literal, link to this roadmap
 
 ### Phase 1: Trustworthy numbers (v0.3.0) ← most important
 
@@ -56,25 +61,26 @@ All of the Phase 1 work changes the numbers the project reports. Finish it befor
 publishing any results.
 
 **Engine & workload**
-- [ ] **S** Validate jobs at `run()`: reject `gpus_required < 1` or `> total_gpus` with a clear error (#5)
-- [ ] **S** Stall detection: if the event heap empties while jobs are still queued, raise or report `jobs_unfinished` (#5)
-- [ ] **S** Fix the lognormal: `mu = log(mean) - sigma²/2` so `duration_mean` really is the mean (#4)
-- [ ] **M** Parameterize load as target utilization `rho`: derive `arrival_rate = rho × total_gpus / (E[duration] × E[gpus])`. Default sweep `rho ∈ {0.5, 0.7, 0.85, 0.95}` (#2, #3)
-- [ ] **S** Make `SimEngine` reusable (reset state per `run()`), and either copy jobs or document the mutation (#12)
+- [x] **S** Validate jobs at `run()`: reject `gpus_required < 1` or `> total_gpus` with a clear error (#5)
+- [x] **S** Stall detection: if the event heap empties while jobs are still queued, raise or report `jobs_unfinished` (#5)
+- [x] **S** Fix the lognormal: `mu = log(mean) - sigma²/2` so `duration_mean` really is the mean (#4)
+- [x] **M** Parameterize load as target utilization `rho`: derive `arrival_rate = rho × total_gpus / (E[duration] × E[gpus])`. Default sweep `rho ∈ {0.5, 0.7, 0.85, 0.95}` (#2, #3)
+- [x] **S** Make `SimEngine` reusable (reset state per `run()`), and either copy jobs or document the mutation (#12)
 
 **Metrics**
-- [ ] **M** Replace the fairness metric. Report Jain over per-tenant **mean slowdown** (or mean wait), plus a per-tenant wait breakdown. Keep GPU-time share as a secondary metric (#1)
-- [ ] **S** Add bounded slowdown (`(wait + run) / max(run, 10)`), max wait (to surface starvation, #8), makespan
-- [ ] **S** Count censored jobs: report `jobs_unfinished` and their waits-so-far when `end_time` cuts a run short (#6)
-- [ ] **S** Optional warm-up cutoff so steady-state metrics exclude the empty-cluster start
+- [x] **M** Replace the fairness metric. Report Jain over per-tenant **mean slowdown** (or mean wait), plus a per-tenant wait breakdown. Keep GPU-time share as a secondary metric (#1)
+- [x] **S** Add bounded slowdown (`(wait + run) / max(run, tau)`, tau = 1 time unit), max wait (to surface starvation, #8), makespan (`sim_end_time`)
+- [x] **S** Count censored jobs: report `jobs_unfinished` and their waits-so-far when `end_time` cuts a run short (#6)
+- [ ] **S** Optional warm-up cutoff so steady-state metrics exclude the empty-cluster start *(deferred: not needed for the exit criteria)*
 
 **One runner for everything**
-- [ ] **M** New `gdaas_sim/runner.py` with a `SCHEDULERS` registry, `run_one(config) -> RunResult` and `summarize()`. The CLI, the dashboard and the integration tests all use it, with one percentile implementation (`numpy.percentile`) (#11)
-- [ ] **S** Golden-results test: pin the summary metrics for one fixed seed/config so any behavior change shows up as a diff in review
+- [x] **M** New `gdaas_sim/runner.py` with a `SCHEDULERS` registry, `run_one(config) -> RunResult` and `summarize()`. The CLI, the dashboard and the runner/golden tests all use it, with one percentile implementation (`numpy.percentile`) (#11)
+- [x] **S** Golden-results test: pin the summary metrics for one fixed seed/config so any behavior change shows up as a diff in review
 
 **Exit criteria:** utilization and fairness differ between schedulers under contention, the
 default sweep never exceeds 100% offered load, and the CLI and dashboard agree on identical
-inputs.
+inputs. *Met: checked by `tests/test_runner.py`. At load 0.95, average slowdown runs from 1.45 (SJF)
+to 3.38 (FIFO), and slowdown fairness from 0.976 (Round Robin) to 0.999 (Backfill).*
 
 ### Phase 2: Scheduler fidelity (v0.4.0)
 
