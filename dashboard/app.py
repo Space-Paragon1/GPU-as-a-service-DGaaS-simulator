@@ -195,6 +195,7 @@ df_results = pd.DataFrame([
         "SLA Wait Viol.":  r["summary"]["sla_wait_violations"],
         "SLA DL Viol.":    r["summary"]["sla_deadline_violations"],
         "Jain (slowdown)": r["summary"]["jain_slowdown"],
+        "Fair-Share Gap":  r["summary"]["fair_share_gap"],
         "Jobs Finished":   r["summary"]["jobs_finished"],
         "Sim End Time":    r["summary"]["sim_end_time"],
     }
@@ -324,13 +325,22 @@ with tab_gantt:
 
 # ── Tab 3: Fairness ───────────────────────────────────────────────────────────
 with tab_fairness:
-    st.subheader("Jain's Fairness Index (per-tenant slowdown)")
     st.markdown(
-        "Computed over each tenant's **mean bounded slowdown**. 1.0 means every tenant's "
-        "jobs were slowed down by the same factor; lower values mean the scheduler "
-        "favoured some tenants over others."
+        "Two different notions of fairness:\n"
+        "- **Fair-share gap**: while jobs are queued, each tenant is entitled to an equal "
+        "(max-min fair) share of the cluster, capped at what it asked for. The gap is the "
+        "average fraction of the cluster tenants were owed but didn't get. "
+        "0 = every tenant always had its share. Fair Share and Round Robin aim to keep it low.\n"
+        "- **Jain's index over per-tenant slowdown**: 1.0 means every tenant's jobs were "
+        "slowed down by the same factor. FIFO scores well here because it ignores tenants "
+        "entirely, even when one tenant floods the queue."
     )
-    bar("Jain (slowdown)", "Jain's Fairness Index (higher = fairer)", ".4f", range_y=[0, 1.05])
+    col_g, col_j = st.columns(2)
+    with col_g:
+        bar("Fair-Share Gap", "Fair-Share Gap (lower = fairer)", ".3f")
+    with col_j:
+        bar("Jain (slowdown)", "Jain's Index, per-tenant slowdown (higher = more equal)",
+            ".4f", range_y=[0, 1.05])
 
     tenant_df = pd.concat(
         [r["tenant_df"].assign(Scheduler=r["label"]) for r in results],

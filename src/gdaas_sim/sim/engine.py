@@ -122,6 +122,9 @@ class SimEngine:
             self.jobs[j.job_id] = j
             self.schedule_event(j.arrival_time, "ARRIVE", j.job_id)
 
+        if hasattr(metrics, "on_run_start"):
+            metrics.on_run_start(cluster)
+
         # Main loop
         cut_off = False
         while self._pq:

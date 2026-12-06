@@ -21,6 +21,37 @@ def jain_index(values: Iterable[float]) -> Optional[float]:
     return (s * s) / (len(vals) * sq)
 
 
+def max_min_entitlements(
+    demand: Dict[str, float],
+    capacity: float,
+    weights: Optional[Dict[str, float]] = None,
+) -> Dict[str, float]:
+    """
+    Weighted max-min fair split of ``capacity`` (water-filling).
+
+    Every tenant with demand gets a weight-proportional slice; tenants that need
+    less than their slice keep only what they need, and the remainder is shared
+    out again among the rest. The result never exceeds a tenant's demand.
+    """
+    weights = weights or {}
+    ent = {t: 0.0 for t, d in demand.items() if d > 0}
+    active = set(ent)
+    remaining = float(capacity)
+    while active and remaining > 1e-12:
+        wsum = sum(weights.get(t, 1.0) for t in active)
+        slice_ = {t: remaining * weights.get(t, 1.0) / wsum for t in active}
+        satisfied = {t for t in active if demand[t] - ent[t] <= slice_[t]}
+        if not satisfied:
+            for t in active:
+                ent[t] += slice_[t]
+            break
+        for t in satisfied:
+            remaining -= demand[t] - ent[t]
+            ent[t] = demand[t]
+        active -= satisfied
+    return ent
+
+
 @dataclass
 class MetricsCollector:
     arrivals: int = 0
@@ -55,13 +86,50 @@ class MetricsCollector:
     tenant_wait_times: Dict[str, List[float]] = field(default_factory=dict)
     tenant_slowdowns: Dict[str, List[float]] = field(default_factory=dict)
 
+    # Fair-share compliance. While jobs are queued, each tenant is entitled to a
+    # weighted max-min fair share of the cluster (capped at its demand). The gap
+    # integrates the GPUs tenants were owed but didn't get.
+    tenant_weights: Optional[Dict[str, float]] = None
+    total_gpus: Optional[int] = None  # set by on_run_start()
+    share_gap_gpu_time: float = 0.0   # integral of (GPUs owed but not received)
+    contended_time: float = 0.0       # time with at least one job queued
+    _tenant_running: Dict[str, int] = field(default_factory=dict)
+    _tenant_waiting: Dict[str, int] = field(default_factory=dict)
+
+    def on_run_start(self, cluster) -> None:
+        """Called by the engine before the first event."""
+        self.total_gpus = cluster.total_gpus
+
     def _record_interval(self, now: float) -> None:
-        """Integrate GPU usage over [last_time, now] using the current busy count."""
+        """Integrate GPU usage (and the fair-share gap) over [last_time, now]."""
         dt = now - self.last_time
         if dt < 0:
             raise ValueError("Time went backwards")
         self.busy_gpu_time += self._current_busy_gpus * dt
+        if dt > 0 and self.total_gpus and any(self._tenant_waiting.values()):
+            self.contended_time += dt
+            self.share_gap_gpu_time += self._share_gap() * dt
         self.last_time = now
+
+    def _share_gap(self) -> float:
+        """GPUs currently owed to tenants beyond what they hold."""
+        tenants = set(self._tenant_running) | set(self._tenant_waiting)
+        demand = {
+            t: self._tenant_running.get(t, 0) + self._tenant_waiting.get(t, 0) for t in tenants
+        }
+        ent = max_min_entitlements(demand, self.total_gpus, self.tenant_weights)
+        return sum(max(0.0, e - self._tenant_running.get(t, 0)) for t, e in ent.items())
+
+    def fair_share_gap(self) -> Optional[float]:
+        """
+        Average fraction of the cluster that tenants were owed but didn't get,
+        over the time jobs were queued. 0.0 = every tenant always had its
+        max-min fair share; higher = some tenants were squeezed out by others.
+        None if nothing ever queued.
+        """
+        if not self.contended_time or not self.total_gpus:
+            return None
+        return self.share_gap_gpu_time / (self.total_gpus * self.contended_time)
 
     # Keep _update_util as a compatibility alias (used by snapshot_utilization)
     def _update_util(self, now: float, cluster) -> None:
@@ -69,12 +137,18 @@ class MetricsCollector:
 
     def on_job_arrival(self, job, now: float) -> None:
         self.arrivals += 1
+        self._record_interval(now)
+        t = job.tenant_id
+        self._tenant_waiting[t] = self._tenant_waiting.get(t, 0) + job.gpus_required
 
     def on_job_start(self, job, now: float) -> None:
         self.starts += 1
         # Record the interval with the PREVIOUS busy count, then add this job
         self._record_interval(now)
         self._current_busy_gpus += job.gpus_required
+        t = job.tenant_id
+        self._tenant_waiting[t] = self._tenant_waiting.get(t, 0) - job.gpus_required
+        self._tenant_running[t] = self._tenant_running.get(t, 0) + job.gpus_required
 
     def on_job_finish(self, job, now: float) -> None:
         self.finishes += 1
@@ -83,6 +157,7 @@ class MetricsCollector:
         self._current_busy_gpus -= job.gpus_required
 
         tenant = job.tenant_id
+        self._tenant_running[tenant] = self._tenant_running.get(tenant, 0) - job.gpus_required
 
         if job.start_time is not None:
             wait = job.start_time - job.arrival_time

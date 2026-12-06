@@ -144,3 +144,15 @@ def test_estimate_factor_does_not_change_other_fields():
 def test_estimate_factor_below_one_raises():
     with pytest.raises(ValueError, match="estimate_factor"):
         WorkloadConfig(estimate_factor=0.5)
+
+
+def test_tenant_mix_skews_submissions():
+    jobs = generate_synthetic(WorkloadConfig(n_jobs=4000, seed=2, tenant_mix=(0.7, 0.2, 0.1)))
+    share = sum(j.tenant_id == "tenant_0" for j in jobs) / len(jobs)
+    assert share == pytest.approx(0.7, abs=0.03)
+
+
+@pytest.mark.parametrize("mix", [(0.5, 0.5), (1.0, -1.0, 1.0), (0.0, 0.0, 0.0)])
+def test_invalid_tenant_mix_raises(mix):
+    with pytest.raises(ValueError, match="tenant_mix"):
+        WorkloadConfig(n_tenants=3, tenant_mix=mix)

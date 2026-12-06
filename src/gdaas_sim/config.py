@@ -99,8 +99,9 @@ class ExperimentConfig:
     def base_workload(self) -> WorkloadConfig:
         """WorkloadConfig with this experiment's overrides, before load and seed are set."""
         overrides = dict(self.workload)
-        if "gpu_req_choices" in overrides:
-            overrides["gpu_req_choices"] = tuple(overrides["gpu_req_choices"])
+        for key in ("gpu_req_choices", "tenant_mix"):
+            if overrides.get(key) is not None:
+                overrides[key] = tuple(overrides[key])
         return WorkloadConfig(n_jobs=self.n_jobs, **overrides)
 
     def build_workloads(self) -> List[WorkloadConfig]:

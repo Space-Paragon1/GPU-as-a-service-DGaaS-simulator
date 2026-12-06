@@ -58,6 +58,7 @@ PLOT_METRICS = [
     ("avg_slowdown",            "Average Bounded Slowdown"),
     ("utilization",             "GPU Utilization (fraction)"),
     ("jain_slowdown",           "Jain's Fairness Index (per-tenant slowdown)"),
+    ("fair_share_gap",          "Fair-Share Gap (fraction of cluster owed)"),
     ("sla_wait_violations",     "SLA Wait Violations (count)"),
     ("sla_deadline_violations", "SLA Deadline Violations (count)"),
 ]
@@ -95,7 +96,8 @@ def print_summary_table(df: pd.DataFrame, schedulers: List[str]) -> None:
     table = Table(
         title=f"[bold]Results at load {top_load:.2f}[/bold] (mean over seeds)",
         caption="Wait in time units. Slowdown = bounded slowdown. "
-                "Jain = fairness of per-tenant slowdown (1.0 = equal).",
+                "Jain = fairness of per-tenant slowdown (1.0 = equal). "
+                "Gap = share of the cluster tenants were owed but didn't get (0 = fair).",
         box=box.SIMPLE_HEAD,
         show_edge=False,
         pad_edge=False,
@@ -108,8 +110,8 @@ def print_summary_table(df: pd.DataFrame, schedulers: List[str]) -> None:
     table.add_column("Max",       style="yellow", justify="right")
     table.add_column("Slowdn",    style="yellow", justify="right")
     table.add_column("SLA-W",     style="red",    justify="right")
-    table.add_column("SLA-DL",    style="red",    justify="right")
     table.add_column("Jain",      style="blue",   justify="right")
+    table.add_column("Gap",       style="blue",   justify="right")
 
     for sch in schedulers:
         if sch not in summary.index:
@@ -123,8 +125,8 @@ def print_summary_table(df: pd.DataFrame, schedulers: List[str]) -> None:
             _fmt(row["max_wait"], 1),
             _fmt(row["avg_slowdown"], 2),
             _fmt(row["sla_wait_violations"], 1),
-            _fmt(row["sla_deadline_violations"], 1),
             _fmt(row["jain_slowdown"], 3),
+            _fmt(row["fair_share_gap"], 3),
         )
     console.print(table)
 

@@ -109,6 +109,7 @@ def summarize(metrics: MetricsCollector, total_gpus: int, sim_end: float) -> Dic
         "sla_wait_violations":     metrics.sla_wait_violations,
         "sla_deadline_violations": metrics.sla_deadline_violations,
         "jain_slowdown":           metrics.jain_slowdown(),
+        "fair_share_gap":          metrics.fair_share_gap(),
         "jain_gpu_time":           metrics.jain_fairness(),
     }
 
@@ -128,7 +129,8 @@ def run_one(
     sched = make_scheduler(scheduler, **(scheduler_params or {}))
     jobs = generate_synthetic(workload)
     cluster = GPUCluster(total_gpus=total_gpus)
-    metrics = MetricsCollector()
+    # Fair-share entitlements use the scheduler's tenant weights, if it has any
+    metrics = MetricsCollector(tenant_weights=getattr(sched, "weights", None) or None)
     engine = SimEngine()
     engine.run(jobs=jobs, cluster=cluster, scheduler=sched, metrics=metrics, end_time=end_time)
 

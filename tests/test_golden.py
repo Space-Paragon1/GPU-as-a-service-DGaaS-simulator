@@ -26,6 +26,7 @@ WORKLOAD = WorkloadConfig(n_jobs=400, seed=7).with_load(0.9, TOTAL_GPUS)
 PINNED_KEYS = [
     "jobs_finished", "sim_end_time", "utilization", "avg_wait", "p95_wait", "max_wait",
     "avg_slowdown", "sla_wait_violations", "sla_deadline_violations", "jain_slowdown",
+    "fair_share_gap",
 ]
 
 

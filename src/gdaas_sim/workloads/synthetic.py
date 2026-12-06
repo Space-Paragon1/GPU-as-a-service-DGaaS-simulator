@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import numpy as np
 
@@ -17,6 +17,9 @@ class WorkloadConfig:
     gpu_req_choices: tuple = (1, 1, 1, 2, 2, 4)
 
     n_tenants: int = 3
+    # Relative share of jobs each tenant submits, e.g. (0.7, 0.2, 0.1) for one
+    # heavy tenant and two light ones. None = every tenant equally likely.
+    tenant_mix: Optional[Tuple[float, ...]] = None
     interactive_frac: float = 0.25  # 25% interactive, 75% batch
 
     # SLA knobs (in "time units" of the simulator)
@@ -35,6 +38,15 @@ class WorkloadConfig:
     seed: int = 7
 
     def __post_init__(self) -> None:
+        if self.tenant_mix is not None:
+            self.tenant_mix = tuple(self.tenant_mix)
+            if len(self.tenant_mix) != self.n_tenants:
+                raise ValueError(
+                    f"tenant_mix has {len(self.tenant_mix)} entries but n_tenants is "
+                    f"{self.n_tenants}"
+                )
+            if any(w < 0 for w in self.tenant_mix) or sum(self.tenant_mix) <= 0:
+                raise ValueError("tenant_mix must be non-negative with a positive sum")
         if self.estimate_factor < 1.0:
             raise ValueError(
                 f"estimate_factor must be >= 1.0 (estimates never undershoot), "
@@ -82,7 +94,11 @@ def generate_synthetic(cfg: WorkloadConfig) -> List[Job]:
     gpu_reqs = rng.choice(cfg.gpu_req_choices, size=cfg.n_jobs)
 
     tenant_ids = [f"tenant_{i}" for i in range(cfg.n_tenants)]
-    tenants = rng.choice(tenant_ids, size=cfg.n_jobs)
+    if cfg.tenant_mix is None:
+        tenants = rng.choice(tenant_ids, size=cfg.n_jobs)
+    else:
+        p = np.asarray(cfg.tenant_mix, dtype=float)
+        tenants = rng.choice(tenant_ids, size=cfg.n_jobs, p=p / p.sum())
 
     is_interactive = rng.random(cfg.n_jobs) < cfg.interactive_frac
     priorities = rng.integers(0, max(cfg.priority_levels, 1), size=cfg.n_jobs)
