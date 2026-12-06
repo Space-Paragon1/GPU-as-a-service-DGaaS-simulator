@@ -1,0 +1,137 @@
+# GDaaS Simulator Roadmap
+
+Plan for taking the simulator from v0.2.0 to a finished v1.0. Last reviewed 2026-12-05.
+
+## Where things stand
+
+The core is in good shape: a heap-based event engine, seven schedulers, SLA tracking,
+a CLI sweep runner, a Streamlit dashboard and YAML config. All 132 tests pass with 93%
+line coverage (Python 3.12).
+
+The weak spot is the numbers. A review run turned up several cases where the
+dashboard and plots report values that look meaningful but aren't, plus a few silent
+failure modes. Those have to be fixed before new features are worth building on top.
+
+### Findings from the review
+
+Measured on 16 GPUs, 800 jobs, seed 1, unless noted.
+
+| # | Problem | Evidence | Where |
+|---|---------|----------|-------|
+| 1 | **Jain fairness doesn't depend on the scheduler.** It's computed over total GPU-time each tenant consumed. Once every job finishes, that total is fixed by the workload. | FIFO, SJF, Fair Share and EASY Backfill all score 0.989, at both arrival rates 0.5 and 0.9 | `metrics/collector.py:85` |
+| 2 | **Utilization doesn't depend on the scheduler below saturation.** Under light load it just equals the offered load. | All four schedulers: 0.753 at rate 0.5. The dashboard screenshot shows 78.2% for all three | `run_experiment.py:134` |
+| 3 | **The default sweep mixes underload with overload.** Offered load is rate × mean duration × mean GPUs. At rate 0.9 that's about 22.5 GPUs of demand on 16 GPUs (~140%), so the queue grows without bound and results depend on `n_jobs`. Rate 0.2 is ~31% load, where every scheduler looks the same | 0.9 × 13.6 × 1.83 ≈ 22.5 | `config_default.yaml` |
+| 4 | **`duration_mean` is actually the median.** The lognormal mean is `exp(mu + sigma²/2)` | `duration_mean=10` gives mean 13.6, median 9.9 | `workloads/synthetic.py:38` |
+| 5 | **Oversized jobs silently deadlock.** A job with `gpus_required > total_gpus` never runs, and nothing reports it | FIFO with one 8-GPU job on 4 GPUs finished 0 of 3 jobs, no error | `sim/engine.py:66` |
+| 6 | **`end_time` runs leave out the worst waits.** Jobs still queued at the cutoff are dropped from the wait stats | 370 arrived, only 245 counted | `metrics/collector.py:49` |
+| 7 | **The EASY Backfill implementation is incomplete.** It's missing the second backfill rule: a job may run past the shadow time if it uses only GPUs the pivot won't need. It also uses exact runtimes, while real EASY works from user estimates | | `scheduler/backfill.py:88` |
+| 8 | **Large jobs can starve.** SJF, Priority, EDF and Round Robin skip jobs that don't fit and have no aging. No metric surfaces this | | `scheduler/sjf.py`, etc. |
+| 9 | **Fair Share docs don't match the code.** The README says "lowest cumulative GPU-time". The code uses GPUs *currently running* | | `scheduler/fair_share.py:37` |
+| 10 | **There is no preemption.** Commit `05d1ae6`, "Add preemption support", added 4 lines that call `on_job_start`. Nothing preempts | | `sim/engine.py` |
+| 11 | **The CLI and dashboard run the simulation separately.** Each has its own scheduler map and run logic, and they compute P95 differently (`round` vs `int` floor) | | `run_experiment.py:91`, `dashboard/app.py:100` |
+| 12 | **A `SimEngine` can't be reused, and it mutates jobs.** A second `run()` raises `Duplicate job_id`. `Job.start_time`/`finish_time` are written in place | | `sim/engine.py:68` |
+| 13 | **A bad YAML config is ignored quietly.** The runner prints a warning and falls back to the defaults. The config also has no workload or cluster parameters | | `run_experiment.py:302` |
+| 14 | **Tooling gaps.** 31 ruff errors, `config.py` at 0% coverage, no CI, no LICENSE, no `[build-system]` in `pyproject.toml`, version hardcoded in 3 places, README says "three bugs" but lists four | | |
+
+---
+
+## Phases
+
+Sizes: **S** = an hour or two, **M** = about a day, **L** = several days.
+
+### Phase 0: Foundation (v0.2.1)
+
+Cleanup so every later change gets tested and linted automatically.
+
+- [ ] **S** Add `[build-system]` to `pyproject.toml`, add `__init__.py` to each subpackage, and keep the version in one place (`__init__.__version__`, read by the CLI and banner)
+- [ ] **S** Fix the 31 ruff errors (`ruff check --fix` handles 19 of them)
+- [ ] **S** GitHub Actions: `pytest` + `ruff` on Python 3.10, 3.11, 3.12
+- [ ] **S** Tests for `config.py`, including that an unknown key or bad file raises an error
+- [ ] **S** Add a LICENSE
+- [ ] **S** README fixes: Fair Share description (#9), bug count, drop the "132 passed" literal, link to this roadmap
+
+### Phase 1: Trustworthy numbers (v0.3.0) ← most important
+
+All of the Phase 1 work changes the numbers the project reports. Finish it before
+publishing any results.
+
+**Engine & workload**
+- [ ] **S** Validate jobs at `run()`: reject `gpus_required < 1` or `> total_gpus` with a clear error (#5)
+- [ ] **S** Stall detection: if the event heap empties while jobs are still queued, raise or report `jobs_unfinished` (#5)
+- [ ] **S** Fix the lognormal: `mu = log(mean) - sigma²/2` so `duration_mean` really is the mean (#4)
+- [ ] **M** Parameterize load as target utilization `rho`: derive `arrival_rate = rho × total_gpus / (E[duration] × E[gpus])`. Default sweep `rho ∈ {0.5, 0.7, 0.85, 0.95}` (#2, #3)
+- [ ] **S** Make `SimEngine` reusable (reset state per `run()`), and either copy jobs or document the mutation (#12)
+
+**Metrics**
+- [ ] **M** Replace the fairness metric. Report Jain over per-tenant **mean slowdown** (or mean wait), plus a per-tenant wait breakdown. Keep GPU-time share as a secondary metric (#1)
+- [ ] **S** Add bounded slowdown (`(wait + run) / max(run, 10)`), max wait (to surface starvation, #8), makespan
+- [ ] **S** Count censored jobs: report `jobs_unfinished` and their waits-so-far when `end_time` cuts a run short (#6)
+- [ ] **S** Optional warm-up cutoff so steady-state metrics exclude the empty-cluster start
+
+**One runner for everything**
+- [ ] **M** New `gdaas_sim/runner.py` with a `SCHEDULERS` registry, `run_one(config) -> RunResult` and `summarize()`. The CLI, the dashboard and the integration tests all use it, with one percentile implementation (`numpy.percentile`) (#11)
+- [ ] **S** Golden-results test: pin the summary metrics for one fixed seed/config so any behavior change shows up as a diff in review
+
+**Exit criteria:** utilization and fairness differ between schedulers under contention, the
+default sweep never exceeds 100% offered load, and the CLI and dashboard agree on identical
+inputs.
+
+### Phase 2: Scheduler fidelity (v0.4.0)
+
+- [ ] **M** Complete EASY Backfill: add the "extra GPUs" rule (#7). Optionally add Conservative Backfill to compare against
+- [ ] **M** Runtime estimates: add `Job.estimated_duration` and generate it as the true duration × an overestimate factor. SJF and Backfill schedule on the estimate, and the engine runs the true duration (#7)
+- [ ] **S** Anti-starvation aging option for SJF and Priority (#8)
+- [ ] **M** Fair Share: choose the semantics and document them. Recommended: SLURM-style decayed cumulative usage (half-life) with per-tenant weights (#9)
+- [ ] **L** Preemption (#10):
+  - `PREEMPT` handling in the engine, with lazy-deletion of stale `FINISH` events (a per-job generation counter)
+  - `Job.remaining`, with a checkpoint/restart overhead
+  - preemptive Priority and EDF variants
+  - metrics: preemption count, wasted GPU-time
+
+### Phase 3: The "as-a-Service" layer (v0.5.0)
+
+These features make it a GPU-as-a-Service simulator rather than a generic batch scheduler.
+
+- [ ] **L** Node topology: the cluster becomes nodes × GPUs-per-node, and multi-GPU jobs must fit on one node (gang placement). This creates fragmentation, which is what makes backfill and placement policies matter
+- [ ] **L** Heterogeneous GPU types (e.g. A100/H100/L4 pools) with speed factors. Jobs list acceptable types
+- [ ] **M** Cost model: per-type $/GPU-hour, per-tenant bill, cost per job, and a utilization-vs-cost tradeoff plot
+- [ ] **M** Service tiers: per-tenant quotas and gold/silver/bronze SLA classes. Optional on-demand vs spot tier (spot jobs are preemptible, built on Phase 2)
+- [ ] **L** *Stretch:* fractional GPUs / MIG partitioning
+
+### Phase 4: Workloads & experiments (v0.6.0)
+
+- [ ] **M** Trace replay: a CSV loader with column mapping. Validate it against a public GPU trace such as Microsoft Philly or Alibaba PAI (`cluster-trace-gpu-v2020`)
+- [ ] **M** Realistic synthetic patterns: bursty/diurnal arrivals, and a skewed tenant mix (one heavy tenant, several light ones) so fairness experiments have something to show
+- [ ] **M** Full YAML config covering workload, cluster and scheduler params. Write each run to its own output directory with a snapshot of its config, for reproducibility (#13)
+- [ ] **S** Run sweeps in parallel (`concurrent.futures`)
+- [ ] **S** Plot means with 95% confidence intervals across seeds, and default to ≥5 seeds
+- [ ] **S** Performance: replace Backfill's O(n) running-list rebuild (`backfill.py:67`), and benchmark 100k jobs
+
+### Phase 5: Ship v1.0
+
+- [ ] **M** Dashboard on the shared runner: `rho` slider, workload knobs, the new fairness tab, a CSV download. Deploy to Streamlit Community Cloud
+- [ ] **M** Docs: a methodology page (model assumptions, metric definitions), "write your own scheduler" tutorial
+- [ ] **M** Results write-up: the headline findings from the final sweep, with plots
+- [ ] **S** `CHANGELOG.md`, tag `v1.0.0`. *Stretch:* publish to PyPI
+
+---
+
+## Definition of done (v1.0)
+
+- Every metric changes in response to the scheduler under contention, and is documented in the methodology page
+- No silent failures: invalid jobs and stalls raise or show up in the results
+- CI is green (tests + lint), with coverage ≥ 90%
+- One command reproduces every published plot from a committed config
+- GaaS features are in: node topology, heterogeneous GPUs, cost model, preemption
+- The dashboard is deployed, and the README links to it and to the results write-up
+
+## Suggested order
+
+1. **Phase 0 + Phase 1 together**, as small PRs. Phase 1 changes every reported number, so nothing else should
+   be benchmarked or written up until it's in.
+2. **Phase 2**: preemption is the biggest single item and Phase 3's spot tier depends on it.
+3. **Phase 3 and Phase 4** can run in parallel: they touch different modules (cluster/cost vs workloads/runner).
+4. **Phase 5** last, once the numbers are final.
+
+If time is short, the minimum credible v1.0 is Phases 0, 1 and 5, plus preemption and
+node topology. MIG, trace replay and PyPI are the first things to drop.
