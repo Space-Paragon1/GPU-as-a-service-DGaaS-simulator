@@ -1,0 +1,142 @@
+"""
+Run one simulation and summarize it.
+
+This is the single place that turns (scheduler, cluster size, workload) into a row
+of results. The experiment CLI, the dashboard and the tests all go through it, so
+they always compute metrics the same way.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Sequence, Type
+
+import numpy as np
+
+from gdaas_sim.cluster.cluster import GPUCluster
+from gdaas_sim.metrics.collector import MetricsCollector
+from gdaas_sim.scheduler.backfill import EASYBackfillScheduler
+from gdaas_sim.scheduler.base import SchedulerBase
+from gdaas_sim.scheduler.edf import EDFScheduler
+from gdaas_sim.scheduler.fair_share import TenantFairScheduler
+from gdaas_sim.scheduler.fifo import FIFOScheduler
+from gdaas_sim.scheduler.priority import PriorityScheduler
+from gdaas_sim.scheduler.round_robin import RoundRobinScheduler
+from gdaas_sim.scheduler.sjf import SJFScheduler
+from gdaas_sim.sim.engine import Job, SimEngine
+from gdaas_sim.workloads.synthetic import WorkloadConfig, generate_synthetic
+
+SCHEDULERS: Dict[str, Type[SchedulerBase]] = {
+    "fifo":     FIFOScheduler,
+    "sjf":      SJFScheduler,
+    "fair":     TenantFairScheduler,
+    "edf":      EDFScheduler,
+    "priority": PriorityScheduler,
+    "rr":       RoundRobinScheduler,
+    "backfill": EASYBackfillScheduler,
+}
+
+SCHEDULER_LABELS: Dict[str, str] = {
+    "fifo":     "FIFO",
+    "sjf":      "SJF",
+    "fair":     "Fair Share",
+    "edf":      "EDF",
+    "priority": "Priority",
+    "rr":       "Round Robin",
+    "backfill": "EASY Backfill",
+}
+
+
+@dataclass
+class RunResult:
+    """Everything produced by one simulation run."""
+
+    scheduler: str
+    total_gpus: int
+    workload: WorkloadConfig
+    jobs: List[Job]
+    metrics: MetricsCollector
+    sim_end: float
+    summary: Dict[str, Any]
+
+
+def make_scheduler(name: str) -> SchedulerBase:
+    """Instantiate a scheduler by its registry key (e.g. ``"backfill"``)."""
+    try:
+        return SCHEDULERS[name]()
+    except KeyError:
+        raise ValueError(
+            f"Unknown scheduler '{name}'. Valid options: {list(SCHEDULERS)}"
+        ) from None
+
+
+def percentile(xs: Sequence[float], p: float) -> Optional[float]:
+    """p-th percentile with linear interpolation; None for an empty input."""
+    if len(xs) == 0:
+        return None
+    return float(np.percentile(xs, p))
+
+
+def _mean(xs: Sequence[float]) -> Optional[float]:
+    return float(np.mean(xs)) if len(xs) else None
+
+
+def summarize(metrics: MetricsCollector, total_gpus: int, sim_end: float) -> Dict[str, Any]:
+    """Turn a finished MetricsCollector into a flat dict of headline metrics."""
+    all_waits = list(metrics.wait_times) + list(metrics.unfinished_waits)
+    return {
+        "sim_end_time":            sim_end,
+        "jobs_arrived":            metrics.arrivals,
+        "jobs_finished":           metrics.finishes,
+        "jobs_unfinished":         metrics.jobs_unfinished,
+        "utilization":             (metrics.busy_gpu_time / (total_gpus * sim_end))
+                                   if sim_end > 0 else 0.0,
+        "avg_wait":                _mean(metrics.wait_times),
+        "p50_wait":                percentile(metrics.wait_times, 50),
+        "p95_wait":                percentile(metrics.wait_times, 95),
+        "p99_wait":                percentile(metrics.wait_times, 99),
+        # Includes jobs still waiting at a cutoff, so starvation can't hide
+        "max_wait":                max(all_waits) if all_waits else None,
+        "avg_turnaround":          _mean(metrics.turnaround_times),
+        "avg_slowdown":            _mean(metrics.slowdowns),
+        "p95_slowdown":            percentile(metrics.slowdowns, 95),
+        "sla_wait_violations":     metrics.sla_wait_violations,
+        "sla_deadline_violations": metrics.sla_deadline_violations,
+        "jain_slowdown":           metrics.jain_slowdown(),
+        "jain_gpu_time":           metrics.jain_fairness(),
+    }
+
+
+def run_one(
+    scheduler: str,
+    total_gpus: int,
+    workload: WorkloadConfig,
+    end_time: Optional[float] = None,
+) -> RunResult:
+    """Generate the workload, simulate it under ``scheduler`` and summarize the run."""
+    sched = make_scheduler(scheduler)
+    jobs = generate_synthetic(workload)
+    cluster = GPUCluster(total_gpus=total_gpus)
+    metrics = MetricsCollector()
+    engine = SimEngine()
+    engine.run(jobs=jobs, cluster=cluster, scheduler=sched, metrics=metrics, end_time=end_time)
+
+    summary: Dict[str, Any] = {
+        "scheduler":       scheduler,
+        "scheduler_label": SCHEDULER_LABELS[scheduler],
+        "seed":            workload.seed,
+        "load":            workload.offered_load(total_gpus),
+        "arrival_rate":    workload.arrival_rate,
+        "total_gpus":      total_gpus,
+        "n_jobs":          workload.n_jobs,
+    }
+    summary.update(summarize(metrics, total_gpus, engine.time))
+
+    return RunResult(
+        scheduler=scheduler,
+        total_gpus=total_gpus,
+        workload=workload,
+        jobs=jobs,
+        metrics=metrics,
+        sim_end=engine.time,
+        summary=summary,
+    )

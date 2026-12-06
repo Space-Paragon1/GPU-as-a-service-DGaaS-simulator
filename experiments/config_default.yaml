@@ -14,5 +14,18 @@ schedulers:
   - backfill
 
 seeds: [1, 2, 3]
-arrival_rates: [0.2, 0.5, 0.9]
+
+# Offered load rho = GPU demand arriving per time unit / GPUs in the cluster.
+# Keep it below 1.0: above that the queue grows without bound.
+# (Use arrival_rates: [...] instead to set jobs per time unit directly.)
+loads: [0.5, 0.7, 0.85, 0.95]
+
+# Optional overrides for WorkloadConfig (see gdaas_sim/workloads/synthetic.py)
+workload:
+  n_tenants: 3
+  duration_mean: 10.0
+  duration_sigma: 0.8
+  gpu_req_choices: [1, 1, 1, 2, 2, 4]
+  interactive_frac: 0.25
+
 outdir: experiments/out
