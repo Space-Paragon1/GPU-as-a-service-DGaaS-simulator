@@ -1,7 +1,12 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "gdaas-sim"
-version = "0.2.0"
+dynamic = ["version"]
 description = "GPU-as-a-Service (GDaaS) discrete-event simulator"
+readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
   "numpy>=1.24",
@@ -16,6 +21,12 @@ dependencies = [
 dev       = ["pytest>=7.0", "pytest-cov>=4.0", "ruff>=0.4.0"]
 dashboard = ["streamlit>=1.32"]
 
+[tool.setuptools.dynamic]
+version = { attr = "gdaas_sim.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts   = "-v --tb=short"
@@ -25,3 +36,9 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W"]
+
+[tool.ruff.lint.per-file-ignores]
+# Streamlit needs set_page_config() before other imports; matplotlib needs use("Agg")
+# before pyplot is imported.
+"dashboard/app.py" = ["E402"]
+"experiments/run_experiment.py" = ["E402"]

@@ -1,4 +1,4 @@
-"""gdaas_sim - GPU-as-a-Service Discrete-Event Simulator v0.2.0"""
+"""gdaas_sim - GPU-as-a-Service Discrete-Event Simulator."""
 from __future__ import annotations
 
 __version__ = "0.2.0"

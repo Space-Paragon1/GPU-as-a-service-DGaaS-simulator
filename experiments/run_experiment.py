@@ -38,6 +38,7 @@ try:
 except ImportError:
     RICH_AVAILABLE = False
 
+from gdaas_sim import __version__
 from gdaas_sim.sim.engine import SimEngine
 from gdaas_sim.cluster.cluster import GPUCluster
 from gdaas_sim.workloads.synthetic import WorkloadConfig, generate_synthetic
@@ -163,13 +164,13 @@ def run_one(
 def print_banner() -> None:
     if not RICH_AVAILABLE or console is None:
         print("=" * 60)
-        print("  GDaaS Simulator — Experiment Runner  v0.2.0")
+        print(f"  GDaaS Simulator — Experiment Runner  v{__version__}")
         print("  GPU-as-a-Service Discrete-Event Simulator")
         print("=" * 60)
         return
     console.print(
         Panel.fit(
-            "[bold cyan]GDaaS Simulator[/bold cyan]  [dim]v0.2.0[/dim]\n"
+            f"[bold cyan]GDaaS Simulator[/bold cyan]  [dim]v{__version__}[/dim]\n"
             "[dim]GPU-as-a-Service Discrete-Event Simulator[/dim]",
             border_style="cyan",
             padding=(0, 2),
