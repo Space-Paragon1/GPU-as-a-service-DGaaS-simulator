@@ -1,8 +1,6 @@
 """Tests for RoundRobinScheduler."""
 from __future__ import annotations
 
-import pytest
-
 from gdaas_sim.scheduler.round_robin import RoundRobinScheduler
 from gdaas_sim.sim.engine import Job
 

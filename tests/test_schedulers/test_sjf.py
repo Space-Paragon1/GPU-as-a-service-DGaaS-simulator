@@ -1,8 +1,6 @@
 """Tests for SJFScheduler — including regression test for the seq-corruption bug."""
 from __future__ import annotations
 
-import pytest
-
 from gdaas_sim.scheduler.sjf import SJFScheduler
 from gdaas_sim.sim.engine import Job
 

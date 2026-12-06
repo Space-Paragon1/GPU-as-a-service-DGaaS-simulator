@@ -1,8 +1,6 @@
 """Tests for EDFScheduler."""
 from __future__ import annotations
 
-import pytest
-
 from gdaas_sim.scheduler.edf import EDFScheduler
 from gdaas_sim.sim.engine import Job
 

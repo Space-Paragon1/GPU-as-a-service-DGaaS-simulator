@@ -25,7 +25,6 @@ st.set_page_config(
 
 try:
     import plotly.express as px
-    import plotly.graph_objects as go
 except ImportError:
     st.error(
         "plotly is required for the dashboard. "

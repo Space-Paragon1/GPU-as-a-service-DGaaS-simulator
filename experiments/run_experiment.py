@@ -16,14 +16,17 @@ import argparse
 import os
 from typing import Any
 
-import pandas as pd
 import matplotlib
+import pandas as pd
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 # Rich imports for professional CLI output
 try:
+    from rich import box
     from rich.console import Console
+    from rich.panel import Panel
     from rich.progress import (
         BarColumn,
         Progress,
@@ -32,24 +35,22 @@ try:
         TimeRemainingColumn,
     )
     from rich.table import Table
-    from rich.panel import Panel
-    from rich import box
     RICH_AVAILABLE = True
 except ImportError:
     RICH_AVAILABLE = False
 
 from gdaas_sim import __version__
-from gdaas_sim.sim.engine import SimEngine
 from gdaas_sim.cluster.cluster import GPUCluster
-from gdaas_sim.workloads.synthetic import WorkloadConfig, generate_synthetic
 from gdaas_sim.metrics.collector import MetricsCollector
-from gdaas_sim.scheduler.fifo import FIFOScheduler
-from gdaas_sim.scheduler.sjf import SJFScheduler
-from gdaas_sim.scheduler.fair_share import TenantFairScheduler
+from gdaas_sim.scheduler.backfill import EASYBackfillScheduler
 from gdaas_sim.scheduler.edf import EDFScheduler
+from gdaas_sim.scheduler.fair_share import TenantFairScheduler
+from gdaas_sim.scheduler.fifo import FIFOScheduler
 from gdaas_sim.scheduler.priority import PriorityScheduler
 from gdaas_sim.scheduler.round_robin import RoundRobinScheduler
-from gdaas_sim.scheduler.backfill import EASYBackfillScheduler
+from gdaas_sim.scheduler.sjf import SJFScheduler
+from gdaas_sim.sim.engine import SimEngine
+from gdaas_sim.workloads.synthetic import WorkloadConfig, generate_synthetic
 
 console = Console() if RICH_AVAILABLE else None
 

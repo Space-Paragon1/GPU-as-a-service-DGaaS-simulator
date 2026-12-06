@@ -3,8 +3,8 @@ from __future__ import annotations
 import heapq
 from typing import List, Optional, Tuple
 
-from gdaas_sim.sim.engine import Job
 from gdaas_sim.scheduler.base import SchedulerBase
+from gdaas_sim.sim.engine import Job
 
 
 class EDFScheduler(SchedulerBase):
