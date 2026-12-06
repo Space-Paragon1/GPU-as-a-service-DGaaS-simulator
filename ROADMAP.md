@@ -16,10 +16,9 @@ failure modes. Those have to be fixed before new features are worth building on 
 
 Measured on 16 GPUs, 800 jobs, seed 1, unless noted.
 
-**Status (2026-12-06):** Phases 0 and 1 fixed #1–#6, #11, #12 and #14 (except the LICENSE), and the
-README half of #9. #13 is fixed apart from per-run output directories (Phase 4). #8 is now visible
-through the `max_wait` metric; the fix for it is in Phase 2, along with #7, #10 and the Fair Share
-semantics from #9. The test suite now has 199 tests at 98% coverage.
+**Status (2026-12-06):** Phases 0 and 1 (merged in PR #1) fixed #1–#6, #11, #12 and #14 (except
+the LICENSE). Phase 2 fixed #7, #8, #9 and #10. #13 is fixed apart from per-run output directories
+(Phase 4). The test suite has 280 tests at 99% coverage.
 
 | # | Problem | Evidence | Where |
 |---|---------|----------|-------|
@@ -84,15 +83,17 @@ to 3.38 (FIFO), and slowdown fairness from 0.976 (Round Robin) to 0.999 (Backfil
 
 ### Phase 2: Scheduler fidelity (v0.4.0)
 
-- [ ] **M** Complete EASY Backfill: add the "extra GPUs" rule (#7). Optionally add Conservative Backfill to compare against
-- [ ] **M** Runtime estimates: add `Job.estimated_duration` and generate it as the true duration × an overestimate factor. SJF and Backfill schedule on the estimate, and the engine runs the true duration (#7)
-- [ ] **S** Anti-starvation aging option for SJF and Priority (#8)
-- [ ] **M** Fair Share: choose the semantics and document them. Recommended: SLURM-style decayed cumulative usage (half-life) with per-tenant weights (#9)
-- [ ] **L** Preemption (#10):
-  - `PREEMPT` handling in the engine, with lazy-deletion of stale `FINISH` events (a per-job generation counter)
-  - `Job.remaining`, with a checkpoint/restart overhead
-  - preemptive Priority and EDF variants
-  - metrics: preemption count, wasted GPU-time
+- [x] **M** Complete EASY Backfill: add the "extra GPUs" rule (#7). *Golden run: avg wait 5.47 → 4.78.*
+- [ ] **M** *Optional:* Conservative Backfill to compare against
+- [x] **M** Runtime estimates: add `Job.estimated_duration` and generate it as the true duration × an overestimate factor (`WorkloadConfig.estimate_factor`). SJF and Backfill schedule on the estimate, and the engine runs the true duration (#7)
+- [x] **S** Anti-starvation for SJF, EDF and Priority (#8). *Done as a `starvation_threshold` rather than linear aging: with every job aging at the same rate, aging doesn't change the relative order. Also, a wide job that doesn't fit would still be skipped, so the threshold also holds GPUs for it. Threshold 50 cuts SJF's max wait from 252 to 57 at load 0.95.*
+- [x] **M** Fair Share: choose the semantics and document them (#9). *Added SLURM-style decayed usage (`half_life`) and per-tenant `weights` as options. The default is still instantaneous: it measured as good or better on every metric, including the new fair-share gap, so the earlier recommendation to default to decay was dropped.*
+- [x] **M** *(added)* Fair-share gap metric: Jain over per-tenant slowdown rewards FIFO for ignoring tenants, so it can't judge Fair Share. The new `fair_share_gap` measures how far each tenant falls short of a weighted max-min fair share while jobs are queued. At load 0.95 with a 70/20/10 tenant mix: Fair Share 0.11, FIFO 0.25.
+- [x] **L** Preemption (#10):
+  - [x] engine support via `plan_preemption()`, with stale `FINISH` events invalidated by a per-job generation counter
+  - [x] checkpoint (keep progress) and kill (lose progress) modes, plus `restart_overhead`
+  - [x] preemptive Priority and EDF (`priority-preempt`, `edf-preempt`). *Preemptive EDF: 0 SLA wait violations at load 0.95, vs 17.3*
+  - [x] metrics: preemptions, wasted GPU-time, useful utilization. GPU-time conservation is tested in every mode
 
 ### Phase 3: The "as-a-Service" layer (v0.5.0)
 
@@ -107,11 +108,11 @@ These features make it a GPU-as-a-Service simulator rather than a generic batch 
 ### Phase 4: Workloads & experiments (v0.6.0)
 
 - [ ] **M** Trace replay: a CSV loader with column mapping. Validate it against a public GPU trace such as Microsoft Philly or Alibaba PAI (`cluster-trace-gpu-v2020`)
-- [ ] **M** Realistic synthetic patterns: bursty/diurnal arrivals, and a skewed tenant mix (one heavy tenant, several light ones) so fairness experiments have something to show
+- [ ] **M** Realistic synthetic patterns: bursty/diurnal arrivals. *(The skewed tenant mix, `WorkloadConfig.tenant_mix`, was done in Phase 2.)*
 - [ ] **M** Full YAML config covering workload, cluster and scheduler params. Write each run to its own output directory with a snapshot of its config, for reproducibility (#13)
 - [ ] **S** Run sweeps in parallel (`concurrent.futures`)
 - [ ] **S** Plot means with 95% confidence intervals across seeds, and default to ≥5 seeds
-- [ ] **S** Performance: replace Backfill's O(n) running-list rebuild (`backfill.py:67`), and benchmark 100k jobs
+- [ ] **S** Performance: benchmark 100k jobs. *(Backfill's O(n) running-list rebuild was replaced with a dict in Phase 2.)*
 
 ### Phase 5: Ship v1.0
 
