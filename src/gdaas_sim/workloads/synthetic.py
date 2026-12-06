@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Optional
+
 import numpy as np
 
 from gdaas_sim.sim.engine import Job
@@ -10,9 +11,9 @@ from gdaas_sim.sim.engine import Job
 @dataclass
 class WorkloadConfig:
     n_jobs: int = 800
-    arrival_rate: float = 0.5
-    duration_mean: float = 10.0
-    duration_sigma: float = 0.8
+    arrival_rate: float = 0.5  # jobs per time unit (Poisson arrivals)
+    duration_mean: float = 10.0  # mean of the lognormal job duration
+    duration_sigma: float = 0.8  # sigma of the underlying normal (controls spread)
     gpu_req_choices: tuple = (1, 1, 1, 2, 2, 4)
 
     n_tenants: int = 3
@@ -28,6 +29,32 @@ class WorkloadConfig:
 
     seed: int = 7
 
+    @property
+    def mean_gpus(self) -> float:
+        """Expected GPUs per job (gpu_req_choices is sampled uniformly)."""
+        return sum(self.gpu_req_choices) / len(self.gpu_req_choices)
+
+    @property
+    def mean_gpu_demand(self) -> float:
+        """Expected GPU-time per job: E[duration] x E[gpus]."""
+        return self.duration_mean * self.mean_gpus
+
+    def offered_load(self, total_gpus: int) -> float:
+        """
+        Offered load (rho): GPU demand arriving per time unit / GPUs available.
+
+        Below 1.0 the cluster can keep up on average. Above 1.0 the queue grows
+        without bound and results depend on n_jobs rather than on the scheduler.
+        """
+        return self.arrival_rate * self.mean_gpu_demand / total_gpus
+
+    def with_load(self, load: float, total_gpus: int) -> "WorkloadConfig":
+        """Return a copy whose arrival_rate gives offered load ``load`` on ``total_gpus``."""
+        if load <= 0:
+            raise ValueError(f"load must be > 0, got {load}")
+        rate = load * total_gpus / self.mean_gpu_demand
+        return replace(self, arrival_rate=rate)
+
 
 def generate_synthetic(cfg: WorkloadConfig) -> List[Job]:
     rng = np.random.default_rng(cfg.seed)
@@ -35,7 +62,9 @@ def generate_synthetic(cfg: WorkloadConfig) -> List[Job]:
     inter_arrivals = rng.exponential(1.0 / cfg.arrival_rate, size=cfg.n_jobs)
     arrivals = np.cumsum(inter_arrivals)
 
-    mu = np.log(max(cfg.duration_mean, 1e-6))
+    # A lognormal with underlying N(mu, sigma) has mean exp(mu + sigma^2 / 2),
+    # so solve for mu to make duration_mean the actual mean.
+    mu = np.log(max(cfg.duration_mean, 1e-6)) - cfg.duration_sigma ** 2 / 2
     durations = rng.lognormal(mean=mu, sigma=cfg.duration_sigma, size=cfg.n_jobs)
 
     gpu_reqs = rng.choice(cfg.gpu_req_choices, size=cfg.n_jobs)

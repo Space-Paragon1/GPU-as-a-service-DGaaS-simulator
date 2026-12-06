@@ -1,76 +1,44 @@
 """
 GDaaS Simulator — Experiment Runner
 ====================================
-Runs a sweep of scheduling algorithms across multiple arrival rates and seeds,
-outputs a CSV of results, and generates publication-quality plots.
+Runs a sweep of scheduling algorithms across load points and seeds, writes a CSV
+of results, and generates one plot per metric.
 
 Usage
 -----
     python experiments/run_experiment.py
     python experiments/run_experiment.py --total_gpus 32 --seeds 1 2 3 4 5
+    python experiments/run_experiment.py --loads 0.6 0.8 0.95
     python experiments/run_experiment.py --config experiments/config_default.yaml
 """
 from __future__ import annotations
 
 import argparse
 import os
-from typing import Any
+from typing import Any, List, Optional
 
-import pandas as pd
 import matplotlib
+import pandas as pd
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from rich import box
+from rich.console import Console
+from rich.panel import Panel
+from rich.progress import (
+    BarColumn,
+    Progress,
+    SpinnerColumn,
+    TextColumn,
+    TimeRemainingColumn,
+)
+from rich.table import Table
 
-# Rich imports for professional CLI output
-try:
-    from rich.console import Console
-    from rich.progress import (
-        BarColumn,
-        Progress,
-        SpinnerColumn,
-        TextColumn,
-        TimeRemainingColumn,
-    )
-    from rich.table import Table
-    from rich.panel import Panel
-    from rich import box
-    RICH_AVAILABLE = True
-except ImportError:
-    RICH_AVAILABLE = False
+from gdaas_sim import __version__
+from gdaas_sim.config import ExperimentConfig
+from gdaas_sim.runner import SCHEDULER_LABELS, SCHEDULERS, run_one
 
-from gdaas_sim.sim.engine import SimEngine
-from gdaas_sim.cluster.cluster import GPUCluster
-from gdaas_sim.workloads.synthetic import WorkloadConfig, generate_synthetic
-from gdaas_sim.metrics.collector import MetricsCollector
-from gdaas_sim.scheduler.fifo import FIFOScheduler
-from gdaas_sim.scheduler.sjf import SJFScheduler
-from gdaas_sim.scheduler.fair_share import TenantFairScheduler
-from gdaas_sim.scheduler.edf import EDFScheduler
-from gdaas_sim.scheduler.priority import PriorityScheduler
-from gdaas_sim.scheduler.round_robin import RoundRobinScheduler
-from gdaas_sim.scheduler.backfill import EASYBackfillScheduler
-
-console = Console() if RICH_AVAILABLE else None
-
-SCHEDULER_MAP = {
-    "fifo":     FIFOScheduler,
-    "sjf":      SJFScheduler,
-    "fair":     TenantFairScheduler,
-    "edf":      EDFScheduler,
-    "priority": PriorityScheduler,
-    "rr":       RoundRobinScheduler,
-    "backfill": EASYBackfillScheduler,
-}
-
-SCHEDULER_LABELS = {
-    "fifo":     "FIFO",
-    "sjf":      "SJF",
-    "fair":     "Fair Share",
-    "edf":      "EDF",
-    "priority": "Priority",
-    "rr":       "Round Robin",
-    "backfill": "EASY Backfill",
-}
+console = Console()
 
 # Distinct, print-safe colour palette
 COLORS = {
@@ -83,93 +51,34 @@ COLORS = {
     "backfill": "#E91E63",
 }
 
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def percentile(xs: list[float], p: float) -> float | None:
-    if not xs:
-        return None
-    s = sorted(xs)
-    k = int(round((p / 100.0) * (len(s) - 1)))
-    return s[max(0, min(k, len(s) - 1))]
+PLOT_METRICS = [
+    ("avg_wait",                "Average Wait Time (time units)"),
+    ("p95_wait",                "P95 Wait Time (time units)"),
+    ("max_wait",                "Max Wait Time (time units)"),
+    ("avg_slowdown",            "Average Bounded Slowdown"),
+    ("utilization",             "GPU Utilization (fraction)"),
+    ("jain_slowdown",           "Jain's Fairness Index (per-tenant slowdown)"),
+    ("sla_wait_violations",     "SLA Wait Violations (count)"),
+    ("sla_deadline_violations", "SLA Deadline Violations (count)"),
+]
 
 
 def _fmt(val: Any, decimals: int = 3) -> str:
-    if val is None:
+    if val is None or (isinstance(val, float) and pd.isna(val)):
         return "-"
     if isinstance(val, float):
         return f"{val:.{decimals}f}"
-    return str(int(val)) if isinstance(val, (int, float)) else str(val)
+    return str(val)
 
 
 # ---------------------------------------------------------------------------
-# Core simulation runner
-# ---------------------------------------------------------------------------
-
-def run_one(
-    scheduler_name: str,
-    total_gpus: int,
-    seed: int,
-    arrival_rate: float,
-    n_jobs: int = 800,
-) -> dict:
-    cfg = WorkloadConfig(n_jobs=n_jobs, arrival_rate=arrival_rate, seed=seed)
-    jobs = generate_synthetic(cfg)
-
-    cls = SCHEDULER_MAP.get(scheduler_name)
-    if cls is None:
-        raise ValueError(
-            f"Unknown scheduler '{scheduler_name}'. "
-            f"Valid options: {list(SCHEDULER_MAP.keys())}"
-        )
-
-    cluster = GPUCluster(total_gpus=total_gpus)
-    metrics = MetricsCollector()
-    engine = SimEngine()
-    engine.run(jobs=jobs, cluster=cluster, scheduler=cls(), metrics=metrics)
-
-    sim_end = engine.time
-    util = metrics.busy_gpu_time / (total_gpus * sim_end) if sim_end > 0 else 0.0
-
-    return {
-        "scheduler":               scheduler_name,
-        "scheduler_label":         SCHEDULER_LABELS[scheduler_name],
-        "seed":                    seed,
-        "arrival_rate":            arrival_rate,
-        "total_gpus":              total_gpus,
-        "n_jobs":                  n_jobs,
-        "sim_end_time":            sim_end,
-        "jobs_arrived":            metrics.arrivals,
-        "jobs_finished":           metrics.finishes,
-        "utilization":             util,
-        "avg_wait":                (sum(metrics.wait_times) / len(metrics.wait_times))
-                                   if metrics.wait_times else None,
-        "p95_wait":                percentile(metrics.wait_times, 95),
-        "p99_wait":                percentile(metrics.wait_times, 99),
-        "avg_turnaround":          (sum(metrics.turnaround_times) / len(metrics.turnaround_times))
-                                   if metrics.turnaround_times else None,
-        "sla_wait_violations":     metrics.sla_wait_violations,
-        "sla_deadline_violations": metrics.sla_deadline_violations,
-        "jain_gpu_time":           metrics.jain_fairness(),
-    }
-
-
-# ---------------------------------------------------------------------------
-# Rich summary table
+# Output
 # ---------------------------------------------------------------------------
 
 def print_banner() -> None:
-    if not RICH_AVAILABLE or console is None:
-        print("=" * 60)
-        print("  GDaaS Simulator — Experiment Runner  v0.2.0")
-        print("  GPU-as-a-Service Discrete-Event Simulator")
-        print("=" * 60)
-        return
     console.print(
         Panel.fit(
-            "[bold cyan]GDaaS Simulator[/bold cyan]  [dim]v0.2.0[/dim]\n"
+            f"[bold cyan]GDaaS Simulator[/bold cyan]  [dim]v{__version__}[/dim]\n"
             "[dim]GPU-as-a-Service Discrete-Event Simulator[/dim]",
             border_style="cyan",
             padding=(0, 2),
@@ -177,73 +86,63 @@ def print_banner() -> None:
     )
 
 
-def print_summary_table(df: pd.DataFrame) -> None:
-    if not RICH_AVAILABLE or console is None:
-        print(df.groupby("scheduler")[
-            ["utilization", "avg_wait", "p95_wait", "jain_gpu_time"]
-        ].mean().to_string())
-        return
+def print_summary_table(df: pd.DataFrame, schedulers: List[str]) -> None:
+    """Per-scheduler means at the highest load point, where schedulers differ most."""
+    top_load = df["load"].max()
+    sub = df[df["load"] == top_load]
+    summary = sub.groupby("scheduler").mean(numeric_only=True)
 
     table = Table(
-        title="[bold]Results Summary[/bold] (averaged over seeds & arrival rates)",
-        box=box.ROUNDED,
+        title=f"[bold]Results at load {top_load:.2f}[/bold] (mean over seeds)",
+        caption="Wait in time units. Slowdown = bounded slowdown. "
+                "Jain = fairness of per-tenant slowdown (1.0 = equal).",
+        box=box.SIMPLE_HEAD,
+        show_edge=False,
+        pad_edge=False,
         highlight=True,
-        show_lines=True,
     )
-    table.add_column("Scheduler",      style="bold cyan", no_wrap=True)
-    table.add_column("Utilization",    style="green",  justify="right")
-    table.add_column("Avg Wait",       style="yellow", justify="right")
-    table.add_column("P95 Wait",       style="yellow", justify="right")
-    table.add_column("SLA Wait Viol.", style="red",    justify="right")
-    table.add_column("SLA DL Viol.",   style="red",    justify="right")
-    table.add_column("Jain Fairness",  style="blue",   justify="right")
+    table.add_column("Scheduler", style="bold cyan", no_wrap=True)
+    table.add_column("Util",      style="green",  justify="right")
+    table.add_column("Wait",      style="yellow", justify="right")
+    table.add_column("P95",       style="yellow", justify="right")
+    table.add_column("Max",       style="yellow", justify="right")
+    table.add_column("Slowdn",    style="yellow", justify="right")
+    table.add_column("SLA-W",     style="red",    justify="right")
+    table.add_column("SLA-DL",    style="red",    justify="right")
+    table.add_column("Jain",      style="blue",   justify="right")
 
-    summary = df.groupby("scheduler").mean(numeric_only=True).reset_index()
-    order = list(SCHEDULER_MAP.keys())
-    summary["_ord"] = summary["scheduler"].map({k: i for i, k in enumerate(order)})
-    summary = summary.sort_values("_ord").drop(columns=["_ord"])
-
-    for _, row in summary.iterrows():
+    for sch in schedulers:
+        if sch not in summary.index:
+            continue
+        row = summary.loc[sch]
         table.add_row(
-            SCHEDULER_LABELS.get(row["scheduler"], row["scheduler"]),
-            _fmt(row.get("utilization"), 4),
-            _fmt(row.get("avg_wait"), 2),
-            _fmt(row.get("p95_wait"), 2),
-            _fmt(row.get("sla_wait_violations")),
-            _fmt(row.get("sla_deadline_violations")),
-            _fmt(row.get("jain_gpu_time"), 4),
+            SCHEDULER_LABELS[sch],
+            _fmt(row["utilization"], 3),
+            _fmt(row["avg_wait"], 2),
+            _fmt(row["p95_wait"], 2),
+            _fmt(row["max_wait"], 1),
+            _fmt(row["avg_slowdown"], 2),
+            _fmt(row["sla_wait_violations"], 1),
+            _fmt(row["sla_deadline_violations"], 1),
+            _fmt(row["jain_slowdown"], 3),
         )
     console.print(table)
 
 
-# ---------------------------------------------------------------------------
-# Plotting
-# ---------------------------------------------------------------------------
-
-PLOT_METRICS = [
-    ("avg_wait",               "Average Wait Time (time units)"),
-    ("p95_wait",               "P95 Wait Time (time units)"),
-    ("utilization",            "GPU Utilization (fraction)"),
-    ("jain_gpu_time",          "Jain's Fairness Index"),
-    ("sla_wait_violations",    "SLA Wait Violations (count)"),
-    ("sla_deadline_violations","SLA Deadline Violations (count)"),
-]
-
-
-def make_plots(df: pd.DataFrame, schedulers: list[str], outdir: str) -> None:
+def make_plots(df: pd.DataFrame, schedulers: List[str], outdir: str) -> None:
     for metric, ylabel in PLOT_METRICS:
         fig, ax = plt.subplots(figsize=(8, 5))
         for sch in schedulers:
             sub = (
                 df[df["scheduler"] == sch]
-                .groupby("arrival_rate")[metric]
+                .groupby("load")[metric]
                 .mean()
                 .reset_index()
             )
             if sub.empty:
                 continue
             ax.plot(
-                sub["arrival_rate"],
+                sub["load"],
                 sub[metric],
                 marker="o",
                 linewidth=2,
@@ -251,7 +150,7 @@ def make_plots(df: pd.DataFrame, schedulers: list[str], outdir: str) -> None:
                 label=SCHEDULER_LABELS.get(sch, sch),
                 color=COLORS.get(sch),
             )
-        ax.set_xlabel("Arrival Rate (jobs / time unit)", fontsize=12)
+        ax.set_xlabel("Offered load ρ (GPU demand / capacity)", fontsize=12)
         ax.set_ylabel(ylabel, fontsize=12)
         ax.set_title(f"{ylabel} vs Load", fontsize=14, fontweight="bold")
         ax.legend(framealpha=0.9)
@@ -260,112 +159,100 @@ def make_plots(df: pd.DataFrame, schedulers: list[str], outdir: str) -> None:
         fig_path = os.path.join(outdir, f"{metric}.png")
         fig.savefig(fig_path, dpi=160, bbox_inches="tight")
         plt.close(fig)
-
-        if RICH_AVAILABLE and console:
-            console.print(f"  [green]Wrote[/green] {fig_path}")
-        else:
-            print(f"Wrote {fig_path}")
+        console.print(f"  [green]Wrote[/green] {fig_path}")
 
 
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
-def main() -> None:
+def parse_config(argv: Optional[List[str]] = None) -> ExperimentConfig:
     ap = argparse.ArgumentParser(
         description="GDaaS Simulator — scheduling algorithm comparison"
     )
+    ap.add_argument("--config", default=None,
+                    help="Path to a YAML experiment config. Other flags are ignored when set.")
     ap.add_argument("--outdir",        default="experiments/out")
     ap.add_argument("--total_gpus",    type=int,   default=16)
     ap.add_argument("--n_jobs",        type=int,   default=800)
     ap.add_argument("--seeds",         type=int,   nargs="+", default=[1, 2, 3])
-    ap.add_argument("--arrival_rates", type=float, nargs="+", default=[0.2, 0.5, 0.9])
+    points = ap.add_mutually_exclusive_group()
+    points.add_argument("--loads", type=float, nargs="+", default=None,
+                        help="Offered load points (rho), e.g. 0.5 0.7 0.85 0.95 (default)")
+    points.add_argument("--arrival_rates", type=float, nargs="+", default=None,
+                        help="Arrival rates in jobs/time unit, instead of --loads")
     ap.add_argument(
         "--schedulers", nargs="+",
-        default=list(SCHEDULER_MAP.keys()),
-        choices=list(SCHEDULER_MAP.keys()),
+        default=list(SCHEDULERS),
+        choices=list(SCHEDULERS),
     )
-    ap.add_argument("--config", default=None,
-                    help="Path to YAML experiment config (overrides CLI flags)")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if args.config:
-        try:
-            from gdaas_sim.config import ExperimentConfig
-            cfg = ExperimentConfig.from_yaml(args.config)
-            args.total_gpus    = cfg.total_gpus
-            args.n_jobs        = cfg.n_jobs
-            args.seeds         = cfg.seeds
-            args.arrival_rates = cfg.arrival_rates
-            args.schedulers    = cfg.schedulers
-            args.outdir        = cfg.outdir
-        except Exception as e:
-            print(f"Warning: could not load config ({e}). Using CLI args.")
+        # Let errors propagate: a bad config should stop the run, not fall back
+        return ExperimentConfig.from_yaml(args.config)
 
-    os.makedirs(args.outdir, exist_ok=True)
+    return ExperimentConfig(
+        total_gpus=args.total_gpus,
+        n_jobs=args.n_jobs,
+        schedulers=args.schedulers,
+        seeds=args.seeds,
+        loads=args.loads,
+        arrival_rates=args.arrival_rates,
+        outdir=args.outdir,
+    )
+
+
+def main(argv: Optional[List[str]] = None) -> pd.DataFrame:
+    try:
+        cfg = parse_config(argv)
+    except (ValueError, OSError) as e:
+        raise SystemExit(f"Error: {e}") from e
+
+    os.makedirs(cfg.outdir, exist_ok=True)
     print_banner()
 
-    total_runs = len(args.schedulers) * len(args.arrival_rates) * len(args.seeds)
-    rows: list[dict] = []
+    workloads = cfg.build_workloads()
+    total_runs = len(cfg.schedulers) * len(workloads)
+    rows: List[dict] = []
 
-    if RICH_AVAILABLE and console:
-        console.print(
-            f"\n[dim]Cluster:[/dim] [bold]{args.total_gpus}[/bold] GPUs  "
-            f"[dim]Jobs/run:[/dim] [bold]{args.n_jobs}[/bold]  "
-            f"[dim]Total runs:[/dim] [bold]{total_runs}[/bold]\n"
-        )
-        with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            BarColumn(),
-            TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
-            TimeRemainingColumn(),
-            console=console,
-        ) as progress:
-            task = progress.add_task("[cyan]Running experiments...", total=total_runs)
-            for sch in args.schedulers:
-                for rate in args.arrival_rates:
-                    for seed in args.seeds:
-                        progress.update(
-                            task,
-                            description=(
-                                f"[cyan]{SCHEDULER_LABELS[sch]:14s}[/cyan]"
-                                f" rate=[yellow]{rate}[/yellow]"
-                                f" seed=[dim]{seed}[/dim]"
-                            ),
-                        )
-                        rows.append(run_one(sch, args.total_gpus, seed, rate, args.n_jobs))
-                        progress.advance(task)
-    else:
-        for i, (sch, rate, seed) in enumerate(
-            (s, r, sd)
-            for s in args.schedulers
-            for r in args.arrival_rates
-            for sd in args.seeds
-        ):
-            print(f"[{i+1}/{total_runs}] {sch} rate={rate} seed={seed}")
-            rows.append(run_one(sch, args.total_gpus, seed, rate, args.n_jobs))
+    console.print(
+        f"\n[dim]Cluster:[/dim] [bold]{cfg.total_gpus}[/bold] GPUs  "
+        f"[dim]Jobs/run:[/dim] [bold]{cfg.n_jobs}[/bold]  "
+        f"[dim]Total runs:[/dim] [bold]{total_runs}[/bold]\n"
+    )
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
+        TimeRemainingColumn(),
+        console=console,
+    ) as progress:
+        task = progress.add_task("[cyan]Running experiments...", total=total_runs)
+        for sch in cfg.schedulers:
+            for wl in workloads:
+                progress.update(
+                    task,
+                    description=(
+                        f"[cyan]{SCHEDULER_LABELS[sch]:14s}[/cyan]"
+                        f" load=[yellow]{wl.offered_load(cfg.total_gpus):.2f}[/yellow]"
+                        f" seed=[dim]{wl.seed}[/dim]"
+                    ),
+                )
+                rows.append(run_one(sch, cfg.total_gpus, wl).summary)
+                progress.advance(task)
 
     df = pd.DataFrame(rows)
-    csv_path = os.path.join(args.outdir, "results.csv")
+    csv_path = os.path.join(cfg.outdir, "results.csv")
     df.to_csv(csv_path, index=False)
 
-    if RICH_AVAILABLE and console:
-        console.print(f"\n[green]OK[/green] Wrote [bold]{csv_path}[/bold]\n")
-        print_summary_table(df)
-        console.print("\n[bold]Generating plots...[/bold]")
-    else:
-        print(f"\nWrote {csv_path}")
-
-    make_plots(df, args.schedulers, args.outdir)
-
-    if RICH_AVAILABLE and console:
-        console.print(
-            f"\n[bold green]Done![/bold green] "
-            f"Results in [cyan]{args.outdir}/[/cyan]"
-        )
-    else:
-        print(f"\nDone! Results in {args.outdir}/")
+    console.print(f"\n[green]OK[/green] Wrote [bold]{csv_path}[/bold]\n")
+    print_summary_table(df, cfg.schedulers)
+    console.print("\n[bold]Generating plots...[/bold]")
+    make_plots(df, cfg.schedulers, cfg.outdir)
+    console.print(f"\n[bold green]Done![/bold green] Results in [cyan]{cfg.outdir}/[/cyan]")
+    return df
 
 
 if __name__ == "__main__":

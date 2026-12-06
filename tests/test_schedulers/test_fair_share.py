@@ -1,8 +1,6 @@
 """Tests for TenantFairScheduler."""
 from __future__ import annotations
 
-import pytest
-
 from gdaas_sim.scheduler.fair_share import TenantFairScheduler
 from gdaas_sim.sim.engine import Job
 

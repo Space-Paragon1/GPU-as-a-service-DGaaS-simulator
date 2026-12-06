@@ -1,8 +1,6 @@
 """Tests for PriorityScheduler."""
 from __future__ import annotations
 
-import pytest
-
 from gdaas_sim.scheduler.priority import PriorityScheduler
 from gdaas_sim.sim.engine import Job
 

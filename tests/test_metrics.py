@@ -186,3 +186,61 @@ def test_arrivals_starts_finishes_counted():
     assert mc.arrivals == 1
     assert mc.starts == 1
     assert mc.finishes == 1
+
+
+# -------------------------------------------------------------------------
+# Slowdown and slowdown-based fairness
+# -------------------------------------------------------------------------
+
+def test_slowdown_recorded():
+    mc = MetricsCollector()
+    # waited 6, ran 2 -> turnaround 8 -> slowdown 8 / 2 = 4
+    mc.on_job_finish(_finished_job("j0", arrival=0.0, start=6.0, finish=8.0), now=8.0)
+    assert mc.slowdowns == [pytest.approx(4.0)]
+
+
+def test_slowdown_is_one_without_wait():
+    mc = MetricsCollector()
+    mc.on_job_finish(_finished_job("j0", arrival=0.0, start=0.0, finish=5.0), now=5.0)
+    assert mc.slowdowns == [pytest.approx(1.0)]
+
+
+def test_slowdown_bounded_for_short_jobs():
+    """A 0.01-long job that waited 2 has slowdown 2.01 (tau=1), not 201."""
+    mc = MetricsCollector(slowdown_tau=1.0)
+    mc.on_job_finish(_finished_job("j0", arrival=0.0, start=2.0, finish=2.01), now=2.01)
+    assert mc.slowdowns == [pytest.approx(2.01)]
+
+
+def test_per_tenant_stats_recorded():
+    mc = MetricsCollector()
+    mc.on_job_finish(_finished_job("a", 0.0, 0.0, 5.0, tenant="t0"), now=5.0)
+    mc.on_job_finish(_finished_job("b", 0.0, 5.0, 10.0, tenant="t1"), now=10.0)
+    assert mc.tenant_wait_times == {"t0": [0.0], "t1": [5.0]}
+    assert mc.tenant_slowdowns == {"t0": [pytest.approx(1.0)], "t1": [pytest.approx(2.0)]}
+
+
+def test_jain_slowdown_equal_tenants_is_one():
+    mc = MetricsCollector()
+    mc.tenant_slowdowns = {"t0": [2.0, 2.0], "t1": [1.0, 3.0]}  # both mean 2.0
+    assert mc.jain_slowdown() == pytest.approx(1.0)
+
+
+def test_jain_slowdown_unequal_tenants_less_than_one():
+    mc = MetricsCollector()
+    mc.tenant_slowdowns = {"t0": [1.0], "t1": [5.0]}
+    assert mc.jain_slowdown() == pytest.approx(36 / (2 * 26))
+
+
+def test_jain_slowdown_none_when_empty():
+    assert MetricsCollector().jain_slowdown() is None
+
+
+def test_finalize_records_unfinished_jobs():
+    mc = MetricsCollector()
+    running = Job("r", arrival_time=1.0, duration=50.0)
+    running.start_time = 3.0
+    queued = Job("q", arrival_time=4.0, duration=5.0)
+    mc.finalize(now=10.0, cluster=GPUCluster(total_gpus=4), unfinished=[running, queued])
+    assert mc.jobs_unfinished == 2
+    assert mc.unfinished_waits == [pytest.approx(2.0), pytest.approx(6.0)]

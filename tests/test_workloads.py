@@ -83,3 +83,40 @@ def test_priority_field_within_range():
     cfg = WorkloadConfig(n_jobs=200, seed=8, priority_levels=4)
     jobs = generate_synthetic(cfg)
     assert all(0 <= j.priority < 4 for j in jobs)
+
+
+def test_duration_mean_is_the_actual_mean():
+    """Regression: duration_mean used to set the lognormal median, not the mean."""
+    cfg = WorkloadConfig(n_jobs=50_000, seed=11, duration_mean=10.0, duration_sigma=0.8)
+    durations = [j.duration for j in generate_synthetic(cfg)]
+    assert sum(durations) / len(durations) == pytest.approx(10.0, rel=0.03)
+
+
+def test_offered_load_formula():
+    cfg = WorkloadConfig(arrival_rate=0.5, duration_mean=10.0, gpu_req_choices=(1, 3))
+    # demand per job = 10 x 2 = 20 GPU-time; 0.5 jobs/unit -> 10 GPUs busy on average
+    assert cfg.mean_gpu_demand == pytest.approx(20.0)
+    assert cfg.offered_load(total_gpus=20) == pytest.approx(0.5)
+
+
+def test_with_load_round_trips():
+    cfg = WorkloadConfig().with_load(0.85, total_gpus=16)
+    assert cfg.offered_load(16) == pytest.approx(0.85)
+
+
+def test_with_load_rejects_non_positive():
+    with pytest.raises(ValueError):
+        WorkloadConfig().with_load(0.0, total_gpus=16)
+
+
+def test_measured_utilization_matches_offered_load():
+    """Below saturation, a long run should keep the cluster busy at about rho."""
+    from gdaas_sim.cluster.cluster import GPUCluster
+    from gdaas_sim.metrics.collector import MetricsCollector
+    from gdaas_sim.scheduler.fifo import FIFOScheduler
+    from gdaas_sim.sim.engine import SimEngine
+
+    cfg = WorkloadConfig(n_jobs=5000, seed=3).with_load(0.6, total_gpus=16)
+    metrics, engine = MetricsCollector(), SimEngine()
+    engine.run(generate_synthetic(cfg), GPUCluster(16), FIFOScheduler(), metrics)
+    assert metrics.busy_gpu_time / (16 * engine.time) == pytest.approx(0.6, abs=0.04)

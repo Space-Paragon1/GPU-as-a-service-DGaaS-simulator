@@ -3,8 +3,8 @@ from __future__ import annotations
 from collections import deque
 from typing import Optional
 
-from gdaas_sim.sim.engine import Job
 from gdaas_sim.scheduler.base import SchedulerBase
+from gdaas_sim.sim.engine import Job
 
 
 class FIFOScheduler(SchedulerBase):

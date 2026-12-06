@@ -1,8 +1,6 @@
 """Tests for FIFOScheduler."""
 from __future__ import annotations
 
-import pytest
-
 from gdaas_sim.scheduler.fifo import FIFOScheduler
 from gdaas_sim.sim.engine import Job
 

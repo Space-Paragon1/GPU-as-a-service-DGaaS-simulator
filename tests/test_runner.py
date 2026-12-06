@@ -1,0 +1,108 @@
+"""Tests for the shared runner used by the CLI and the dashboard."""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from gdaas_sim.runner import SCHEDULERS, make_scheduler, percentile, run_one
+from gdaas_sim.workloads.synthetic import WorkloadConfig
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+SUMMARY_KEYS = {
+    "scheduler", "scheduler_label", "seed", "load", "arrival_rate", "total_gpus", "n_jobs",
+    "sim_end_time", "jobs_arrived", "jobs_finished", "jobs_unfinished", "utilization",
+    "avg_wait", "p50_wait", "p95_wait", "p99_wait", "max_wait", "avg_turnaround",
+    "avg_slowdown", "p95_slowdown", "sla_wait_violations", "sla_deadline_violations",
+    "jain_slowdown", "jain_gpu_time",
+}
+
+
+def test_percentile_interpolates():
+    assert percentile([1.0, 2.0, 3.0, 4.0], 50) == pytest.approx(2.5)
+    assert percentile([5.0], 95) == pytest.approx(5.0)
+    assert percentile([], 95) is None
+
+
+def test_unknown_scheduler_raises():
+    with pytest.raises(ValueError, match="Unknown scheduler 'lottery'"):
+        make_scheduler("lottery")
+
+
+@pytest.mark.parametrize("name", list(SCHEDULERS))
+def test_run_one_summary(name):
+    wl = WorkloadConfig(n_jobs=100, seed=1).with_load(0.8, 8)
+    r = run_one(name, 8, wl)
+    assert set(r.summary) == SUMMARY_KEYS
+    assert r.summary["scheduler"] == name
+    assert r.summary["load"] == pytest.approx(0.8)
+    assert r.summary["jobs_finished"] == 100
+    assert r.summary["jobs_unfinished"] == 0
+    assert 0.0 < r.summary["utilization"] <= 1.0
+    assert r.summary["avg_slowdown"] >= 1.0
+    assert r.summary["max_wait"] >= r.summary["p95_wait"] >= r.summary["p50_wait"]
+
+
+def test_run_one_with_end_time_reports_unfinished():
+    wl = WorkloadConfig(n_jobs=300, seed=1).with_load(1.2, 8)  # overloaded
+    r = run_one("fifo", 8, wl, end_time=200.0)
+    s = r.summary
+    assert s["jobs_unfinished"] > 0
+    assert s["jobs_finished"] + s["jobs_unfinished"] == s["jobs_arrived"]
+    assert s["sim_end_time"] == 200.0
+
+
+# -------------------------------------------------------------------------
+# Phase 1 exit criteria: metrics must respond to the scheduler under contention
+# -------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def contended_results():
+    wl = WorkloadConfig(n_jobs=600, seed=1).with_load(0.95, 16)
+    return {name: run_one(name, 16, wl).summary for name in SCHEDULERS}
+
+
+@pytest.mark.parametrize("metric", ["utilization", "avg_slowdown", "max_wait", "jain_slowdown"])
+def test_metric_differs_between_schedulers(contended_results, metric):
+    values = {round(s[metric], 6) for s in contended_results.values()}
+    assert len(values) > 1, f"{metric} is identical for every scheduler"
+
+
+def test_sjf_has_lower_slowdown_than_fifo(contended_results):
+    assert contended_results["sjf"]["avg_slowdown"] < contended_results["fifo"]["avg_slowdown"]
+
+
+# -------------------------------------------------------------------------
+# CLI smoke test
+# -------------------------------------------------------------------------
+
+def test_cli_end_to_end(tmp_path):
+    outdir = tmp_path / "out"
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "experiments" / "run_experiment.py"),
+         "--n_jobs", "60", "--seeds", "1", "--loads", "0.6", "0.9",
+         "--schedulers", "fifo", "backfill", "--outdir", str(outdir)],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr
+    df = pd.read_csv(outdir / "results.csv")
+    assert len(df) == 4
+    assert set(df["scheduler"]) == {"fifo", "backfill"}
+    assert sorted(df["load"].round(6).unique()) == [0.6, 0.9]
+    assert (outdir / "avg_slowdown.png").exists()
+
+
+def test_cli_bad_config_exits_with_error(tmp_path):
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("total_gpu: 16\n")
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "experiments" / "run_experiment.py"),
+         "--config", str(bad)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode != 0
+    assert "unknown key" in proc.stderr

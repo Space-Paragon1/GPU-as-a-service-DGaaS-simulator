@@ -3,8 +3,8 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Dict, Optional
 
-from gdaas_sim.sim.engine import Job
 from gdaas_sim.scheduler.base import SchedulerBase
+from gdaas_sim.sim.engine import Job
 
 
 class TenantFairScheduler(SchedulerBase):

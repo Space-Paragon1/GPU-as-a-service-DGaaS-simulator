@@ -1,0 +1,86 @@
+{
+  "backfill": {
+    "avg_slowdown": 1.9025662828461325,
+    "avg_wait": 5.467993831715923,
+    "jain_slowdown": 0.9940157118119793,
+    "jobs_finished": 400,
+    "max_wait": 26.55112409033842,
+    "p95_wait": 21.620388671730925,
+    "sim_end_time": 533.8033101001807,
+    "sla_deadline_violations": 31,
+    "sla_wait_violations": 36,
+    "utilization": 0.7895552635088248
+  },
+  "edf": {
+    "avg_slowdown": 1.6067356550627698,
+    "avg_wait": 3.3317664045503523,
+    "jain_slowdown": 0.999110975523723,
+    "jobs_finished": 400,
+    "max_wait": 63.18060006152626,
+    "p95_wait": 17.02242105044888,
+    "sim_end_time": 532.0202353822408,
+    "sla_deadline_violations": 15,
+    "sla_wait_violations": 6,
+    "utilization": 0.7922014711812971
+  },
+  "fair": {
+    "avg_slowdown": 1.56249046271192,
+    "avg_wait": 3.1256360405240917,
+    "jain_slowdown": 0.9824509419808515,
+    "jobs_finished": 400,
+    "max_wait": 51.40792528646455,
+    "p95_wait": 18.069635804699598,
+    "sim_end_time": 533.4309617816214,
+    "sla_deadline_violations": 20,
+    "sla_wait_violations": 19,
+    "utilization": 0.7901063930754239
+  },
+  "fifo": {
+    "avg_slowdown": 2.19569493077732,
+    "avg_wait": 6.3393019386240965,
+    "jain_slowdown": 0.9953113520696105,
+    "jobs_finished": 400,
+    "max_wait": 27.55363422505326,
+    "p95_wait": 23.336598681049985,
+    "sim_end_time": 533.8033101001807,
+    "sla_deadline_violations": 35,
+    "sla_wait_violations": 41,
+    "utilization": 0.789555263508825
+  },
+  "priority": {
+    "avg_slowdown": 1.5700408629503866,
+    "avg_wait": 3.1175662741018977,
+    "jain_slowdown": 0.9954907828634478,
+    "jobs_finished": 400,
+    "max_wait": 67.89031187907068,
+    "p95_wait": 15.80341239796816,
+    "sim_end_time": 531.0393609948858,
+    "sla_deadline_violations": 23,
+    "sla_wait_violations": 15,
+    "utilization": 0.79366473396327
+  },
+  "rr": {
+    "avg_slowdown": 2.0640170010367376,
+    "avg_wait": 5.339112558579395,
+    "jain_slowdown": 0.9707144140020056,
+    "jobs_finished": 400,
+    "max_wait": 37.1195695423836,
+    "p95_wait": 26.28476617078867,
+    "sim_end_time": 531.0334059312344,
+    "sla_deadline_violations": 30,
+    "sla_wait_violations": 31,
+    "utilization": 0.7936736342018543
+  },
+  "sjf": {
+    "avg_slowdown": 1.2397994478742023,
+    "avg_wait": 1.9694542239953348,
+    "jain_slowdown": 0.9964248140866927,
+    "jobs_finished": 400,
+    "max_wait": 69.58355605404489,
+    "p95_wait": 7.895828874837114,
+    "sim_end_time": 531.0393609948858,
+    "sla_deadline_violations": 14,
+    "sla_wait_violations": 9,
+    "utilization": 0.7936647339632702
+  }
+}

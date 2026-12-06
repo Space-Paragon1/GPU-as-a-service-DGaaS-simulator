@@ -4,8 +4,8 @@ import heapq
 from collections import deque
 from typing import Deque, List, Optional, Tuple
 
-from gdaas_sim.sim.engine import Job
 from gdaas_sim.scheduler.base import SchedulerBase
+from gdaas_sim.sim.engine import Job
 
 
 class EASYBackfillScheduler(SchedulerBase):
