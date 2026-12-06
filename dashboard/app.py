@@ -6,7 +6,7 @@ Launch with:
 
 Requires:
     pip install -e ".[dashboard]"
-    (installs streamlit and plotly in addition to core dependencies)
+    (installs streamlit in addition to core dependencies)
 """
 from __future__ import annotations
 
@@ -23,40 +23,14 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-try:
-    import plotly.express as px
-except ImportError:
-    st.error(
-        "plotly is required for the dashboard. "
-        "Install it with: `pip install plotly`"
-    )
-    st.stop()
+import plotly.express as px
 
-from gdaas_sim.cluster.cluster import GPUCluster
-from gdaas_sim.metrics.collector import MetricsCollector
-from gdaas_sim.scheduler.backfill import EASYBackfillScheduler
-from gdaas_sim.scheduler.edf import EDFScheduler
-from gdaas_sim.scheduler.fair_share import TenantFairScheduler
-from gdaas_sim.scheduler.fifo import FIFOScheduler
-from gdaas_sim.scheduler.priority import PriorityScheduler
-from gdaas_sim.scheduler.round_robin import RoundRobinScheduler
-from gdaas_sim.scheduler.sjf import SJFScheduler
-from gdaas_sim.sim.engine import SimEngine
-from gdaas_sim.workloads.synthetic import WorkloadConfig, generate_synthetic
+from gdaas_sim.runner import SCHEDULER_LABELS, SCHEDULERS, run_one
+from gdaas_sim.workloads.synthetic import WorkloadConfig
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Constants
 # ──────────────────────────────────────────────────────────────────────────────
-SCHEDULER_MAP = {
-    "FIFO":          FIFOScheduler,
-    "SJF":           SJFScheduler,
-    "Fair Share":    TenantFairScheduler,
-    "EDF":           EDFScheduler,
-    "Priority":      PriorityScheduler,
-    "Round Robin":   RoundRobinScheduler,
-    "EASY Backfill": EASYBackfillScheduler,
-}
-
 COLORS = {
     "FIFO":          "#2196F3",
     "SJF":           "#F44336",
@@ -73,60 +47,49 @@ COLORS = {
 # ──────────────────────────────────────────────────────────────────────────────
 @st.cache_data(show_spinner=False)
 def run_simulation(
-    scheduler_name: str,
+    scheduler: str,
     total_gpus: int,
     n_jobs: int,
-    arrival_rate: float,
+    load: float,
     n_tenants: int,
     seed: int,
 ) -> dict:
-    cfg = WorkloadConfig(
-        n_jobs=n_jobs,
-        arrival_rate=arrival_rate,
-        n_tenants=n_tenants,
-        seed=seed,
-    )
-    jobs = generate_synthetic(cfg)
-    cluster = GPUCluster(total_gpus=total_gpus)
-    metrics = MetricsCollector()
-    engine = SimEngine()
-    scheduler = SCHEDULER_MAP[scheduler_name]()
-    finished = engine.run(jobs=jobs, cluster=cluster,
-                          scheduler=scheduler, metrics=metrics)
+    workload = WorkloadConfig(n_jobs=n_jobs, n_tenants=n_tenants, seed=seed)
+    result = run_one(scheduler, total_gpus, workload.with_load(load, total_gpus))
+    m = result.metrics
 
-    sim_end = engine.time
-    util = metrics.busy_gpu_time / (total_gpus * sim_end) if sim_end > 0 else 0.0
+    job_records = [
+        {
+            "job_id":    j.job_id,
+            "tenant_id": j.tenant_id,
+            "arrival":   round(j.arrival_time, 3),
+            "start":     j.start_time,
+            "finish":    j.finish_time,
+            "wait":      round(j.start_time - j.arrival_time, 3),
+            "duration":  round(j.duration, 3),
+            "gpus":      j.gpus_required,
+            "priority":  j.priority,
+        }
+        for j in result.jobs
+        if j.start_time is not None and j.finish_time is not None
+    ]
 
-    wait_sorted = sorted(metrics.wait_times) if metrics.wait_times else []
-    p95_idx = int(0.95 * (len(wait_sorted) - 1)) if wait_sorted else 0
-
-    job_records = []
-    for j in finished.values():
-        if j.start_time is not None and j.finish_time is not None:
-            job_records.append({
-                "job_id":    j.job_id,
-                "tenant_id": j.tenant_id,
-                "start":     j.start_time,
-                "finish":    j.finish_time,
-                "wait":      round(j.start_time - j.arrival_time, 3),
-                "duration":  round(j.duration, 3),
-                "gpus":      j.gpus_required,
-                "priority":  j.priority,
-            })
+    tenant_records = []
+    for tenant, slowdowns in sorted(m.tenant_slowdowns.items()):
+        waits = m.tenant_wait_times.get(tenant, [])
+        tenant_records.append({
+            "tenant_id":     tenant,
+            "jobs":          len(slowdowns),
+            "mean_wait":     sum(waits) / len(waits) if waits else 0.0,
+            "mean_slowdown": sum(slowdowns) / len(slowdowns),
+            "gpu_time":      m.tenant_gpu_time.get(tenant, 0.0),
+        })
 
     return {
-        "scheduler":      scheduler_name,
-        "utilization":    util,
-        "avg_wait":       sum(metrics.wait_times) / len(metrics.wait_times)
-                          if metrics.wait_times else 0.0,
-        "p95_wait":       wait_sorted[p95_idx] if wait_sorted else 0.0,
-        "jobs_finished":  metrics.finishes,
-        "sla_wait_viol":  metrics.sla_wait_violations,
-        "sla_dl_viol":    metrics.sla_deadline_violations,
-        "jain":           metrics.jain_fairness(),
-        "tenant_gpu_time": dict(metrics.tenant_gpu_time),
-        "job_df":         pd.DataFrame(job_records),
-        "sim_end":        sim_end,
+        "label":     SCHEDULER_LABELS[scheduler],
+        "summary":   result.summary,
+        "job_df":    pd.DataFrame(job_records),
+        "tenant_df": pd.DataFrame(tenant_records),
     }
 
 
@@ -142,20 +105,35 @@ with st.sidebar:
     total_gpus = st.slider("Total GPUs", min_value=4, max_value=64, value=16, step=4)
 
     st.subheader("Workload")
-    n_jobs       = st.slider("Number of Jobs", 50, 1000, 300, step=50)
-    arrival_rate = st.slider("Arrival Rate (jobs/time unit)", 0.1, 2.0, 0.5, step=0.1)
-    n_tenants    = st.slider("Number of Tenants", 1, 8, 3)
-    seed         = st.number_input("Random Seed", min_value=0, max_value=9999, value=42)
+    n_jobs = st.slider("Number of Jobs", 50, 1000, 300, step=50)
+    load = st.slider(
+        "Offered Load (ρ)", 0.1, 1.2, 0.85, step=0.05,
+        help="GPU demand arriving per time unit divided by cluster capacity. "
+             "Schedulers only differ once the cluster is busy (roughly ρ ≥ 0.7). "
+             "Above 1.0 the queue grows without bound.",
+    )
+    rate = WorkloadConfig().with_load(load, total_gpus).arrival_rate
+    st.caption(f"= {rate:.3f} jobs per time unit")
+    if load > 1.0:
+        st.warning("Load above 1.0: the cluster can't keep up and the queue keeps growing.")
+    n_tenants = st.slider("Number of Tenants", 1, 8, 3)
+    seed = st.number_input("Random Seed", min_value=0, max_value=9999, value=42)
 
     st.subheader("Schedulers to Compare")
     selected = []
-    defaults = {"FIFO", "SJF", "EASY Backfill"}
-    for name in SCHEDULER_MAP:
-        if st.checkbox(name, value=(name in defaults)):
-            selected.append(name)
+    defaults = {"fifo", "sjf", "backfill"}
+    for key in SCHEDULERS:
+        if st.checkbox(SCHEDULER_LABELS[key], value=(key in defaults)):
+            selected.append(key)
 
     st.divider()
-    run_btn = st.button("▶ Run Simulation", type="primary", use_container_width=True)
+    if st.button("▶ Run Simulation", type="primary", width="stretch"):
+        # Remember what was run, so the results stay on screen when another
+        # widget (e.g. the Gantt selector) triggers a rerun
+        st.session_state["run_params"] = dict(
+            schedulers=list(selected), total_gpus=total_gpus, n_jobs=n_jobs,
+            load=load, n_tenants=n_tenants, seed=int(seed),
+        )
 
     st.caption(
         "**EASY Backfill** is the algorithm used by SLURM, "
@@ -167,19 +145,20 @@ with st.sidebar:
 # ──────────────────────────────────────────────────────────────────────────────
 st.title("GDaaS Simulator — GPU Scheduling Research Dashboard")
 st.markdown(
-    "Compare **7 GPU scheduling algorithms** across utilization, wait time, "
-    "SLA compliance, and multi-tenant fairness metrics using a "
+    "Compare **7 GPU scheduling algorithms** across utilization, wait time, slowdown, "
+    "SLA compliance, and multi-tenant fairness using a "
     "discrete-event simulation engine built from scratch."
 )
 
-if not run_btn:
+params = st.session_state.get("run_params")
+if params is None:
     st.info(
         "Configure your experiment in the sidebar, then click **▶ Run Simulation**.",
         icon="ℹ️",
     )
     st.stop()
 
-if not selected:
+if not params["schedulers"]:
     st.warning("Select at least one scheduler in the sidebar.", icon="⚠️")
     st.stop()
 
@@ -188,11 +167,49 @@ if not selected:
 # ──────────────────────────────────────────────────────────────────────────────
 results = []
 prog = st.progress(0, text="Starting simulations...")
-for i, name in enumerate(selected):
-    prog.progress((i + 1) / len(selected), text=f"Running {name}...")
-    r = run_simulation(name, total_gpus, n_jobs, arrival_rate, n_tenants, int(seed))
-    results.append(r)
+for i, key in enumerate(params["schedulers"]):
+    prog.progress(
+        (i + 1) / len(params["schedulers"]), text=f"Running {SCHEDULER_LABELS[key]}..."
+    )
+    results.append(run_simulation(
+        key, params["total_gpus"], params["n_jobs"], params["load"],
+        params["n_tenants"], params["seed"],
+    ))
 prog.empty()
+
+st.caption(
+    f"{params['total_gpus']} GPUs · {params['n_jobs']} jobs · "
+    f"load ρ = {params['load']:.2f} · {params['n_tenants']} tenants · seed {params['seed']}"
+)
+
+color_map = {r["label"]: COLORS.get(r["label"], "#888888") for r in results}
+
+df_results = pd.DataFrame([
+    {
+        "Scheduler":       r["label"],
+        "Utilization":     r["summary"]["utilization"],
+        "Avg Wait":        r["summary"]["avg_wait"],
+        "P95 Wait":        r["summary"]["p95_wait"],
+        "Max Wait":        r["summary"]["max_wait"],
+        "Avg Slowdown":    r["summary"]["avg_slowdown"],
+        "SLA Wait Viol.":  r["summary"]["sla_wait_violations"],
+        "SLA DL Viol.":    r["summary"]["sla_deadline_violations"],
+        "Jain (slowdown)": r["summary"]["jain_slowdown"],
+        "Jobs Finished":   r["summary"]["jobs_finished"],
+        "Sim End Time":    r["summary"]["sim_end_time"],
+    }
+    for r in results
+])
+
+
+def bar(metric: str, title: str, fmt: str, **kwargs) -> None:
+    fig = px.bar(
+        df_results, x="Scheduler", y=metric, title=title, color="Scheduler",
+        color_discrete_map=color_map, text_auto=fmt, **kwargs,
+    )
+    fig.update_layout(showlegend=False)
+    st.plotly_chart(fig, width="stretch")
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Tabs
@@ -203,67 +220,44 @@ tab_results, tab_gantt, tab_fairness, tab_data = st.tabs(
 
 # ── Tab 1: Results ────────────────────────────────────────────────────────────
 with tab_results:
-    # Metric cards
     st.subheader("Key Metrics by Scheduler")
     cols = st.columns(len(results))
     for col, r in zip(cols, results):
+        s = r["summary"]
         with col:
-            st.markdown(f"**{r['scheduler']}**")
-            st.metric("GPU Utilization", f"{r['utilization']:.1%}")
-            st.metric("Avg Wait",        f"{r['avg_wait']:.2f}")
-            st.metric("P95 Wait",        f"{r['p95_wait']:.2f}")
-            st.metric("Jobs Finished",   r["jobs_finished"])
+            st.markdown(f"**{r['label']}**")
+            st.metric("GPU Utilization", f"{s['utilization']:.1%}")
+            st.metric("Avg Wait",        f"{s['avg_wait']:.2f}")
+            st.metric("P95 Wait",        f"{s['p95_wait']:.2f}")
+            st.metric("Avg Slowdown",    f"{s['avg_slowdown']:.2f}")
+            st.metric("Max Wait",        f"{s['max_wait']:.1f}")
+
+    if params["load"] < 0.7:
+        st.info(
+            "At this load the cluster is rarely full, so every scheduler starts jobs "
+            "almost immediately and utilization simply tracks the offered load. "
+            "Raise the load to see the schedulers diverge.",
+            icon="ℹ️",
+        )
 
     st.divider()
 
-    df_results = pd.DataFrame([
-        {
-            "Scheduler":       r["scheduler"],
-            "Utilization":     r["utilization"],
-            "Avg Wait":        r["avg_wait"],
-            "P95 Wait":        r["p95_wait"],
-            "SLA Wait Viol.":  r["sla_wait_viol"],
-            "SLA DL Viol.":    r["sla_dl_viol"],
-        }
-        for r in results
-    ])
-
-    color_map = {r["scheduler"]: COLORS.get(r["scheduler"], "#888888") for r in results}
-
     col_a, col_b = st.columns(2)
     with col_a:
-        fig = px.bar(
-            df_results, x="Scheduler", y="Utilization",
-            title="GPU Utilization", color="Scheduler",
-            color_discrete_map=color_map,
-            text_auto=".1%",
-            range_y=[0, 1.05],
-        )
-        fig.update_layout(showlegend=False)
-        st.plotly_chart(fig, use_container_width=True)
-
+        bar("Avg Slowdown", "Average Bounded Slowdown (lower = better)", ".2f")
     with col_b:
-        fig = px.bar(
-            df_results, x="Scheduler", y="Avg Wait",
-            title="Average Wait Time", color="Scheduler",
-            color_discrete_map=color_map,
-            text_auto=".2f",
-        )
-        fig.update_layout(showlegend=False)
-        st.plotly_chart(fig, use_container_width=True)
+        bar("Avg Wait", "Average Wait Time", ".2f")
 
     col_c, col_d = st.columns(2)
     with col_c:
-        fig = px.bar(
-            df_results, x="Scheduler", y="P95 Wait",
-            title="P95 Wait Time (tail latency)", color="Scheduler",
-            color_discrete_map=color_map,
-            text_auto=".2f",
-        )
-        fig.update_layout(showlegend=False)
-        st.plotly_chart(fig, use_container_width=True)
-
+        bar("P95 Wait", "P95 Wait Time (tail latency)", ".2f")
     with col_d:
+        bar("Max Wait", "Max Wait Time (starvation)", ".1f")
+
+    col_e, col_f = st.columns(2)
+    with col_e:
+        bar("Utilization", "GPU Utilization", ".1%", range_y=[0, 1.05])
+    with col_f:
         sla_df = df_results.melt(
             id_vars="Scheduler",
             value_vars=["SLA Wait Viol.", "SLA DL Viol."],
@@ -275,16 +269,16 @@ with tab_results:
             color="Violation Type", barmode="group",
             title="SLA Violations",
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
 
 # ── Tab 2: Gantt Chart ────────────────────────────────────────────────────────
 with tab_gantt:
     if len(results) > 1:
-        gantt_scheduler = st.selectbox(
-            "Select scheduler for Gantt chart", [r["scheduler"] for r in results]
+        gantt_label = st.selectbox(
+            "Select scheduler for Gantt chart", [r["label"] for r in results]
         )
-        gantt_r = next(r for r in results if r["scheduler"] == gantt_scheduler)
+        gantt_r = next(r for r in results if r["label"] == gantt_label)
     else:
         gantt_r = results[0]
 
@@ -314,13 +308,13 @@ with tab_gantt:
                 "Start": False,
                 "Finish": False,
             },
-            title=f"Job Execution Timeline — {gantt_r['scheduler']} "
+            title=f"Job Execution Timeline — {gantt_r['label']} "
                   f"(first {len(df_gantt)} jobs)",
             labels={"tenant_id": "Tenant"},
         )
         fig.update_yaxes(categoryorder="category ascending")
         fig.update_layout(height=400)
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, width="stretch")
 
         st.caption(
             "Each bar = one job.  Bars are coloured by tenant.  "
@@ -330,73 +324,61 @@ with tab_gantt:
 
 # ── Tab 3: Fairness ───────────────────────────────────────────────────────────
 with tab_fairness:
-    st.subheader("Jain's Fairness Index")
+    st.subheader("Jain's Fairness Index (per-tenant slowdown)")
     st.markdown(
-        "Jain's index = 1.0 means **perfectly equal** GPU allocation across tenants.  "
-        "Lower values indicate some tenants received disproportionately more resources."
+        "Computed over each tenant's **mean bounded slowdown**. 1.0 means every tenant's "
+        "jobs were slowed down by the same factor; lower values mean the scheduler "
+        "favoured some tenants over others."
     )
+    bar("Jain (slowdown)", "Jain's Fairness Index (higher = fairer)", ".4f", range_y=[0, 1.05])
 
-    jain_df = pd.DataFrame([
-        {"Scheduler": r["scheduler"], "Jain Index": r["jain"] or 0.0}
-        for r in results
-    ])
-    fig = px.bar(
-        jain_df, x="Scheduler", y="Jain Index",
-        color="Scheduler",
-        color_discrete_map=color_map,
-        text_auto=".4f",
-        range_y=[0, 1.05],
-        title="Jain's Fairness Index (higher = fairer)",
+    tenant_df = pd.concat(
+        [r["tenant_df"].assign(Scheduler=r["label"]) for r in results],
+        ignore_index=True,
     )
-    fig.add_hline(y=1.0, line_dash="dash", line_color="gray",
-                  annotation_text="Perfect fairness")
-    fig.update_layout(showlegend=False)
-    st.plotly_chart(fig, use_container_width=True)
+    if not tenant_df.empty:
+        fig = px.bar(
+            tenant_df, x="tenant_id", y="mean_slowdown", color="Scheduler",
+            barmode="group", color_discrete_map=color_map,
+            title="Mean Bounded Slowdown per Tenant",
+            labels={"tenant_id": "Tenant", "mean_slowdown": "Mean slowdown"},
+        )
+        st.plotly_chart(fig, width="stretch")
 
     st.subheader("Per-Tenant GPU Time")
+    st.caption(
+        "Once every job has finished, each tenant's total GPU time is fixed by the "
+        "workload, so these shares are the same for every scheduler. They show "
+        "demand, not fairness."
+    )
     cols = st.columns(min(len(results), 4))
     for col, r in zip(cols, results):
         with col:
-            gpu_time = r["tenant_gpu_time"]
-            if gpu_time:
+            tdf = r["tenant_df"]
+            if not tdf.empty:
                 fig = px.pie(
-                    names=list(gpu_time.keys()),
-                    values=list(gpu_time.values()),
-                    title=r["scheduler"],
+                    tdf, names="tenant_id", values="gpu_time",
+                    title=r["label"],
                     color_discrete_sequence=px.colors.qualitative.Set2,
                 )
                 fig.update_traces(textposition="inside", textinfo="percent+label")
                 fig.update_layout(showlegend=False, height=280, margin=dict(t=40, b=0))
-                st.plotly_chart(fig, use_container_width=True)
+                st.plotly_chart(fig, width="stretch")
 
 
 # ── Tab 4: Raw Data ───────────────────────────────────────────────────────────
 with tab_data:
     st.subheader("Simulation Summary")
-    summary_rows = [
-        {
-            "Scheduler":          r["scheduler"],
-            "Utilization":        f"{r['utilization']:.4f}",
-            "Avg Wait":           f"{r['avg_wait']:.3f}",
-            "P95 Wait":           f"{r['p95_wait']:.3f}",
-            "Jobs Finished":      r["jobs_finished"],
-            "SLA Wait Viol.":     r["sla_wait_viol"],
-            "SLA DL Viol.":       r["sla_dl_viol"],
-            "Jain Fairness":      f"{r['jain']:.4f}" if r["jain"] else "-",
-            "Sim End Time":       f"{r['sim_end']:.2f}",
-        }
-        for r in results
-    ]
-    st.dataframe(pd.DataFrame(summary_rows), use_container_width=True)
+    st.dataframe(df_results, width="stretch")
 
-    st.subheader("Per-Job Records (first selected scheduler)")
-    r0 = results[0]
-    st.dataframe(r0["job_df"], use_container_width=True)
+    st.subheader("Per-Job Records")
+    data_label = st.selectbox("Scheduler", [r["label"] for r in results], key="data_sched")
+    data_r = next(r for r in results if r["label"] == data_label)
+    st.dataframe(data_r["job_df"], width="stretch")
 
-    csv = r0["job_df"].to_csv(index=False).encode()
     st.download_button(
         label="Download job records as CSV",
-        data=csv,
-        file_name=f"jobs_{r0['scheduler']}.csv",
+        data=data_r["job_df"].to_csv(index=False).encode(),
+        file_name=f"jobs_{data_label.replace(' ', '_')}.csv",
         mime="text/csv",
     )
