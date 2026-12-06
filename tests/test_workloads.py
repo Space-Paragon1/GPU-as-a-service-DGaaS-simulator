@@ -120,3 +120,27 @@ def test_measured_utilization_matches_offered_load():
     metrics, engine = MetricsCollector(), SimEngine()
     engine.run(generate_synthetic(cfg), GPUCluster(16), FIFOScheduler(), metrics)
     assert metrics.busy_gpu_time / (16 * engine.time) == pytest.approx(0.6, abs=0.04)
+
+
+def test_estimates_exact_by_default():
+    jobs = generate_synthetic(WorkloadConfig(n_jobs=100, seed=1))
+    assert all(j.runtime_estimate == j.duration for j in jobs)
+
+
+def test_estimates_within_factor():
+    jobs = generate_synthetic(WorkloadConfig(n_jobs=500, seed=1, estimate_factor=3.0))
+    ratios = [j.estimated_duration / j.duration for j in jobs]
+    assert all(1.0 <= r <= 3.0 for r in ratios)
+    assert max(ratios) > 2.0  # actually overestimates
+
+
+def test_estimate_factor_does_not_change_other_fields():
+    a = generate_synthetic(WorkloadConfig(n_jobs=50, seed=4))
+    b = generate_synthetic(WorkloadConfig(n_jobs=50, seed=4, estimate_factor=5.0))
+    assert [(j.arrival_time, j.duration, j.gpus_required, j.tenant_id) for j in a] == \
+           [(j.arrival_time, j.duration, j.gpus_required, j.tenant_id) for j in b]
+
+
+def test_estimate_factor_below_one_raises():
+    with pytest.raises(ValueError, match="estimate_factor"):
+        WorkloadConfig(estimate_factor=0.5)

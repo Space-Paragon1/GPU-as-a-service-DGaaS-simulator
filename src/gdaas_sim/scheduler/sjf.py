@@ -9,7 +9,7 @@ from gdaas_sim.sim.engine import Job
 
 class SJFScheduler(SchedulerBase):
     """
-    Non-preemptive shortest-job-first using duration as the key.
+    Non-preemptive shortest-job-first, ranked by each job's runtime estimate.
     """
 
     def __init__(self):
@@ -18,7 +18,7 @@ class SJFScheduler(SchedulerBase):
 
     def on_job_arrival(self, job: Job, now: float) -> None:
         self._seq += 1
-        heapq.heappush(self._heap, (job.duration, self._seq, job))
+        heapq.heappush(self._heap, (job.runtime_estimate, self._seq, job))
 
     def pick_next(self, now: float, available_gpus: int) -> Optional[Job]:
         if not self._heap:

@@ -27,7 +27,19 @@ class WorkloadConfig:
     # Priority levels drawn uniformly from [0, priority_levels)
     priority_levels: int = 4
 
+    # Runtime estimates: estimated_duration = duration x U(1, estimate_factor).
+    # 1.0 = schedulers know exact runtimes. Real users overestimate, often by
+    # several times, because jobs that exceed their requested time are killed.
+    estimate_factor: float = 1.0
+
     seed: int = 7
+
+    def __post_init__(self) -> None:
+        if self.estimate_factor < 1.0:
+            raise ValueError(
+                f"estimate_factor must be >= 1.0 (estimates never undershoot), "
+                f"got {self.estimate_factor}"
+            )
 
     @property
     def mean_gpus(self) -> float:
@@ -74,6 +86,8 @@ def generate_synthetic(cfg: WorkloadConfig) -> List[Job]:
 
     is_interactive = rng.random(cfg.n_jobs) < cfg.interactive_frac
     priorities = rng.integers(0, max(cfg.priority_levels, 1), size=cfg.n_jobs)
+    # Drawn last so the other values don't depend on estimate_factor
+    estimate_factors = rng.uniform(1.0, cfg.estimate_factor, size=cfg.n_jobs)
 
     jobs: List[Job] = []
     for i in range(cfg.n_jobs):
@@ -97,6 +111,7 @@ def generate_synthetic(cfg: WorkloadConfig) -> List[Job]:
                 max_wait=max_wait,
                 deadline=deadline,
                 priority=int(priorities[i]),
+                estimated_duration=dur * float(estimate_factors[i]),
             )
         )
 

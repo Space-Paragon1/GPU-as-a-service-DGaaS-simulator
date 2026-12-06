@@ -28,9 +28,18 @@ class Job:
     # Scheduling priority: higher integer = higher priority (used by PriorityScheduler)
     priority: int = 0
 
+    # The runtime the user asked for. Schedulers that plan ahead (SJF, Backfill)
+    # only see this, never the true duration. None = a perfect estimate.
+    estimated_duration: Optional[float] = None
+
     # Filled by simulator
     start_time: Optional[float] = None
     finish_time: Optional[float] = None
+
+    @property
+    def runtime_estimate(self) -> float:
+        """The runtime a scheduler may plan with: estimated_duration if set, else duration."""
+        return self.duration if self.estimated_duration is None else self.estimated_duration
 
 
 class SimulationStallError(RuntimeError):
@@ -104,6 +113,10 @@ class SimEngine:
                 )
             if j.duration < 0:
                 raise ValueError(f"Job {j.job_id}: duration must be >= 0, got {j.duration}")
+            if j.estimated_duration is not None and j.estimated_duration < 0:
+                raise ValueError(
+                    f"Job {j.job_id}: estimated_duration must be >= 0, got {j.estimated_duration}"
+                )
             j.start_time = None
             j.finish_time = None
             self.jobs[j.job_id] = j
