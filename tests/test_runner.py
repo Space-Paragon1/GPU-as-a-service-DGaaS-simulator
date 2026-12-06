@@ -18,7 +18,8 @@ SUMMARY_KEYS = {
     "sim_end_time", "jobs_arrived", "jobs_finished", "jobs_unfinished", "utilization",
     "avg_wait", "p50_wait", "p95_wait", "p99_wait", "max_wait", "avg_turnaround",
     "avg_slowdown", "p95_slowdown", "sla_wait_violations", "sla_deadline_violations",
-    "jain_slowdown", "jain_gpu_time", "fair_share_gap",
+    "jain_slowdown", "jain_gpu_time", "fair_share_gap", "preemptions", "wasted_gpu_time",
+    "useful_utilization",
 }
 
 

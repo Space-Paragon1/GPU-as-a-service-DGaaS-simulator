@@ -55,8 +55,10 @@ def max_min_entitlements(
 @dataclass
 class MetricsCollector:
     arrivals: int = 0
-    starts: int = 0
+    starts: int = 0        # dispatches, including restarts after preemption
     finishes: int = 0
+    preemptions: int = 0
+    wasted_gpu_time: float = 0.0  # restart overhead + progress lost to preemption
     sla_wait_violations: int = 0
     sla_deadline_violations: int = 0
 
@@ -95,6 +97,7 @@ class MetricsCollector:
     contended_time: float = 0.0       # time with at least one job queued
     _tenant_running: Dict[str, int] = field(default_factory=dict)
     _tenant_waiting: Dict[str, int] = field(default_factory=dict)
+    _segment_start: Dict[str, float] = field(default_factory=dict)  # job_id -> run start
 
     def on_run_start(self, cluster) -> None:
         """Called by the engine before the first event."""
@@ -149,6 +152,29 @@ class MetricsCollector:
         t = job.tenant_id
         self._tenant_waiting[t] = self._tenant_waiting.get(t, 0) - job.gpus_required
         self._tenant_running[t] = self._tenant_running.get(t, 0) + job.gpus_required
+        self._segment_start[job.job_id] = now
+
+    def _close_segment(self, job, now: float) -> None:
+        """Add the GPU-time of the run segment ending now to the job's tenant."""
+        start = self._segment_start.pop(job.job_id, job.start_time)
+        if start is not None:
+            self.tenant_gpu_time[job.tenant_id] = (
+                self.tenant_gpu_time.get(job.tenant_id, 0.0)
+                + (now - start) * job.gpus_required
+            )
+
+    def on_job_preempt(self, job, now: float) -> None:
+        """A running job was evicted and goes back to waiting."""
+        self.preemptions += 1
+        self._record_interval(now)
+        self._current_busy_gpus -= job.gpus_required
+        t = job.tenant_id
+        self._tenant_running[t] = self._tenant_running.get(t, 0) - job.gpus_required
+        self._tenant_waiting[t] = self._tenant_waiting.get(t, 0) + job.gpus_required
+        self._close_segment(job, now)
+
+    def on_wasted_gpu_time(self, job, gpu_time: float) -> None:
+        self.wasted_gpu_time += gpu_time
 
     def on_job_finish(self, job, now: float) -> None:
         self.finishes += 1
@@ -173,19 +199,14 @@ class MetricsCollector:
                 self.sla_deadline_violations += 1
 
         if job.start_time is not None and job.finish_time is not None:
-            runtime = job.finish_time - job.start_time
-
             # Bounded slowdown: how many times longer than its own runtime the job
-            # took end to end. 1.0 = it never waited.
+            # took end to end. 1.0 = it never waited (or was never preempted).
             tat = job.finish_time - job.arrival_time
-            slowdown = max(1.0, tat / max(runtime, self.slowdown_tau))
+            slowdown = max(1.0, tat / max(job.duration, self.slowdown_tau))
             self.slowdowns.append(slowdown)
             self.tenant_slowdowns.setdefault(tenant, []).append(slowdown)
 
-            # per-tenant GPU time
-            self.tenant_gpu_time[tenant] = (
-                self.tenant_gpu_time.get(tenant, 0.0) + runtime * job.gpus_required
-            )
+        self._close_segment(job, now)
 
     def finalize(self, now: float, cluster, unfinished: Sequence = ()) -> None:
         """Close the utilization integral at ``now`` and record unfinished jobs."""

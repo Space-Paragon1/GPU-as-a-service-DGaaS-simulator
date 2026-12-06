@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import heapq
 from abc import abstractmethod
-from typing import Any, List, Optional, Set, Tuple
+from typing import Any, List, Optional, Sequence, Set, Tuple
 
 from gdaas_sim.scheduler.base import SchedulerBase
 from gdaas_sim.sim.engine import Job
@@ -21,13 +21,22 @@ class RankedScheduler(SchedulerBase):
     else is dispatched until it does (its GPUs are held for it). Jobs past the
     threshold are served oldest first. ``None`` (the default) disables it.
 
+    With ``preemptive=True``, when the next job to serve doesn't fit, running
+    jobs ranked strictly lower are evicted (lowest-ranked first) if that frees
+    enough GPUs for it to start now. Evicted jobs rejoin the queue.
+
     Subclasses only define ``rank_key``.
     """
 
-    def __init__(self, starvation_threshold: Optional[float] = None):
+    def __init__(
+        self,
+        starvation_threshold: Optional[float] = None,
+        preemptive: bool = False,
+    ):
         if starvation_threshold is not None and starvation_threshold < 0:
             raise ValueError(f"starvation_threshold must be >= 0, got {starvation_threshold}")
         self.starvation_threshold = starvation_threshold
+        self.preemptive = preemptive
 
         # (rank_key, seq, job): rank order, seq breaks ties by arrival
         self._heap: List[Tuple[Any, int, Job]] = []
@@ -83,9 +92,44 @@ class RankedScheduler(SchedulerBase):
 
         return chosen
 
+    def plan_preemption(
+        self, now: float, available_gpus: int, running: Sequence[Job]
+    ) -> List[Job]:
+        if not self.preemptive:
+            return []
+        target = self._next_to_serve(now)
+        if target is None or target.gpus_required <= available_gpus:
+            return []
+
+        target_key = self.rank_key(target)
+        candidates = [r for r in running if self.rank_key(r) > target_key]
+        # Lowest-ranked first; among equals, the most recently started loses least work
+        candidates.sort(
+            key=lambda r: (self.rank_key(r), r.start_time if r.start_time is not None else 0.0),
+            reverse=True,
+        )
+
+        victims: List[Job] = []
+        free = available_gpus
+        for r in candidates:
+            if free >= target.gpus_required:
+                break
+            victims.append(r)
+            free += r.gpus_required
+        return victims if free >= target.gpus_required else []
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    def _next_to_serve(self, now: float) -> Optional[Job]:
+        """The job pick_next would serve first if enough GPUs were free."""
+        starving = self._oldest_starving(now)
+        if starving is not None:
+            return starving[2]
+        while self._heap and self._heap[0][1] not in self._live:
+            heapq.heappop(self._heap)
+        return self._heap[0][2] if self._heap else None
 
     def _oldest_starving(self, now: float) -> Optional[Tuple[float, int, Job]]:
         """The longest-queued job if it has waited at least starvation_threshold."""

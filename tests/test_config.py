@@ -115,3 +115,19 @@ def test_scheduler_params_accepted():
 def test_bad_scheduler_params_raise(params, match):
     with pytest.raises(ValueError, match=match):
         ExperimentConfig(scheduler_params=params)
+
+
+def test_engine_settings_accepted():
+    cfg = ExperimentConfig(engine={"restart_overhead": 1.0, "preemption_mode": "kill"})
+    assert cfg.engine["preemption_mode"] == "kill"
+
+
+@pytest.mark.parametrize("engine", [{"overhead": 1.0}, {"preemption_mode": "pause"}])
+def test_bad_engine_settings_raise(engine):
+    with pytest.raises(ValueError):
+        ExperimentConfig(engine=engine)
+
+
+def test_default_schedulers_are_all_registered():
+    from gdaas_sim.runner import SCHEDULERS
+    assert ExperimentConfig().schedulers == list(SCHEDULERS)

@@ -49,6 +49,8 @@ COLORS = {
     "priority": "#9C27B0",
     "rr":       "#00BCD4",
     "backfill": "#E91E63",
+    "priority-preempt": "#673AB7",
+    "edf-preempt":      "#795548",
 }
 
 PLOT_METRICS = [
@@ -101,6 +103,7 @@ def print_summary_table(df: pd.DataFrame, schedulers: List[str]) -> None:
         box=box.SIMPLE_HEAD,
         show_edge=False,
         pad_edge=False,
+        collapse_padding=True,
         highlight=True,
     )
     table.add_column("Scheduler", style="bold cyan", no_wrap=True)
@@ -243,7 +246,9 @@ def main(argv: Optional[List[str]] = None) -> pd.DataFrame:
                     ),
                 )
                 params = cfg.scheduler_params.get(sch)
-                rows.append(run_one(sch, cfg.total_gpus, wl, scheduler_params=params).summary)
+                rows.append(run_one(
+                    sch, cfg.total_gpus, wl, scheduler_params=params, engine_params=cfg.engine,
+                ).summary)
                 progress.advance(task)
 
     df = pd.DataFrame(rows)

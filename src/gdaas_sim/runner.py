@@ -8,7 +8,8 @@ they always compute metrics the same way.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Type
+from functools import partial
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import numpy as np
 
@@ -25,24 +26,29 @@ from gdaas_sim.scheduler.sjf import SJFScheduler
 from gdaas_sim.sim.engine import Job, SimEngine
 from gdaas_sim.workloads.synthetic import WorkloadConfig, generate_synthetic
 
-SCHEDULERS: Dict[str, Type[SchedulerBase]] = {
-    "fifo":     FIFOScheduler,
-    "sjf":      SJFScheduler,
-    "fair":     TenantFairScheduler,
-    "edf":      EDFScheduler,
-    "priority": PriorityScheduler,
-    "rr":       RoundRobinScheduler,
-    "backfill": EASYBackfillScheduler,
+# name -> callable that builds the scheduler (a class, or a class with preset arguments)
+SCHEDULERS: Dict[str, Callable[..., SchedulerBase]] = {
+    "fifo":             FIFOScheduler,
+    "sjf":              SJFScheduler,
+    "fair":             TenantFairScheduler,
+    "edf":              EDFScheduler,
+    "priority":         PriorityScheduler,
+    "rr":               RoundRobinScheduler,
+    "backfill":         EASYBackfillScheduler,
+    "priority-preempt": partial(PriorityScheduler, preemptive=True),
+    "edf-preempt":      partial(EDFScheduler, preemptive=True),
 }
 
 SCHEDULER_LABELS: Dict[str, str] = {
-    "fifo":     "FIFO",
-    "sjf":      "SJF",
-    "fair":     "Fair Share",
-    "edf":      "EDF",
-    "priority": "Priority",
-    "rr":       "Round Robin",
-    "backfill": "EASY Backfill",
+    "fifo":             "FIFO",
+    "sjf":              "SJF",
+    "fair":             "Fair Share",
+    "edf":              "EDF",
+    "priority":         "Priority",
+    "rr":               "Round Robin",
+    "backfill":         "EASY Backfill",
+    "priority-preempt": "Priority (preemptive)",
+    "edf-preempt":      "EDF (preemptive)",
 }
 
 
@@ -97,6 +103,9 @@ def summarize(metrics: MetricsCollector, total_gpus: int, sim_end: float) -> Dic
         "jobs_unfinished":         metrics.jobs_unfinished,
         "utilization":             (metrics.busy_gpu_time / (total_gpus * sim_end))
                                    if sim_end > 0 else 0.0,
+        # Excludes GPU-time wasted on restart overhead and work lost to preemption
+        "useful_utilization":      ((metrics.busy_gpu_time - metrics.wasted_gpu_time)
+                                    / (total_gpus * sim_end)) if sim_end > 0 else 0.0,
         "avg_wait":                _mean(metrics.wait_times),
         "p50_wait":                percentile(metrics.wait_times, 50),
         "p95_wait":                percentile(metrics.wait_times, 95),
@@ -110,6 +119,8 @@ def summarize(metrics: MetricsCollector, total_gpus: int, sim_end: float) -> Dic
         "sla_deadline_violations": metrics.sla_deadline_violations,
         "jain_slowdown":           metrics.jain_slowdown(),
         "fair_share_gap":          metrics.fair_share_gap(),
+        "preemptions":             metrics.preemptions,
+        "wasted_gpu_time":         metrics.wasted_gpu_time,
         "jain_gpu_time":           metrics.jain_fairness(),
     }
 
@@ -120,18 +131,20 @@ def run_one(
     workload: WorkloadConfig,
     end_time: Optional[float] = None,
     scheduler_params: Optional[Dict[str, Any]] = None,
+    engine_params: Optional[Dict[str, Any]] = None,
 ) -> RunResult:
     """
     Generate the workload, simulate it under ``scheduler`` and summarize the run.
 
-    ``scheduler_params`` are passed to the scheduler's constructor.
+    ``scheduler_params`` are passed to the scheduler's constructor and
+    ``engine_params`` to SimEngine's (``restart_overhead``, ``preemption_mode``).
     """
     sched = make_scheduler(scheduler, **(scheduler_params or {}))
     jobs = generate_synthetic(workload)
     cluster = GPUCluster(total_gpus=total_gpus)
     # Fair-share entitlements use the scheduler's tenant weights, if it has any
     metrics = MetricsCollector(tenant_weights=getattr(sched, "weights", None) or None)
-    engine = SimEngine()
+    engine = SimEngine(**(engine_params or {}))
     engine.run(jobs=jobs, cluster=cluster, scheduler=sched, metrics=metrics, end_time=end_time)
 
     summary: Dict[str, Any] = {

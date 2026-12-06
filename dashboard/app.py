@@ -39,6 +39,8 @@ COLORS = {
     "Priority":      "#9C27B0",
     "Round Robin":   "#00BCD4",
     "EASY Backfill": "#E91E63",
+    "Priority (preemptive)": "#673AB7",
+    "EDF (preemptive)":      "#795548",
 }
 
 
@@ -69,6 +71,7 @@ def run_simulation(
             "duration":  round(j.duration, 3),
             "gpus":      j.gpus_required,
             "priority":  j.priority,
+            "preemptions": j.preemptions,
         }
         for j in result.jobs
         if j.start_time is not None and j.finish_time is not None
@@ -196,6 +199,8 @@ df_results = pd.DataFrame([
         "SLA DL Viol.":    r["summary"]["sla_deadline_violations"],
         "Jain (slowdown)": r["summary"]["jain_slowdown"],
         "Fair-Share Gap":  r["summary"]["fair_share_gap"],
+        "Preemptions":     r["summary"]["preemptions"],
+        "Useful Util.":    r["summary"]["useful_utilization"],
         "Jobs Finished":   r["summary"]["jobs_finished"],
         "Sim End Time":    r["summary"]["sim_end_time"],
     }
