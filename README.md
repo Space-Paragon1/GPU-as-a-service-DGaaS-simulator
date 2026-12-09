@@ -1,6 +1,6 @@
 # GDaaS Simulator
 
-> **GPU-as-a-Service Discrete-Event Simulator** — a research-grade framework for studying GPU cluster scheduling, multi-tenant fairness, SLA enforcement, and utilization tradeoffs.
+> **GPU-as-a-Service Discrete-Event Simulator** — a research-grade framework for studying GPU cluster scheduling, multi-tenant fairness, SLA enforcement, cost, and utilization tradeoffs on clusters of typed GPU nodes.
 
 Built in Python 3.10+ with **no simulation framework dependencies** — just a heap-based event loop, pluggable schedulers, and clean metrics collection.
 
@@ -18,8 +18,10 @@ Built in Python 3.10+ with **no simulation framework dependencies** — just a h
                |                   |                   |
        +-------v------+   +--------v-----+   +---------v------+
        |  Scheduler   |   |  GPUCluster  |   | MetricsCollect |
-       |  (pluggable) |   | (allocate /  |   | (wait, util,   |
-       |  9 variants  |   |  release)    |   |  fairness, SLA)|
+       |  (pluggable) |   | (nodes, GPU  |   | (wait, util,   |
+       |  9 variants  |   |  types,      |   |  fairness, SLA,|
+       |              |   |  placement,  |   |  cost, tiers)  |
+       |              |   |  quotas)     |   |                |
        +--------------+   +--------------+   +----------------+
                |
     +----------+----------+----------+-----------+-----------+----------+
@@ -31,6 +33,8 @@ Built in Python 3.10+ with **no simulation framework dependencies** — just a h
 **Event loop:** arrivals and completions are pushed onto a `heapq`. At each tick the engine pops the earliest event, calls the scheduler's `pick_next()`, allocates GPUs, and schedules the finish event. No external framework (SimPy, etc.) is used.
 
 **Preemption:** after dispatching, the engine asks the scheduler's `plan_preemption()` for running jobs to evict. Evicted jobs release their GPUs and rejoin the queue; their pending finish events are invalidated with a per-job generation counter. In `checkpoint` mode (default) a job keeps its progress; in `kill` mode it starts over. An optional `restart_overhead` is charged each time a job resumes. Overhead and lost progress are reported as wasted GPU-time.
+
+**Cluster:** a set of nodes, each with GPUs of one type. A job's GPUs must all be on one node (gang placement), so free GPUs spread across nodes don't help a wide job. `GPUCluster(total_gpus=16)` is a single node and behaves like a plain pool of GPUs. See [The service layer](#the-service-layer).
 
 **No silent failures:** the engine rejects jobs that could never fit on the cluster, and raises `SimulationStallError` if a run ends with jobs still unfinished. Runs cut short with `end_time` report their unfinished jobs instead of dropping them.
 
@@ -68,6 +72,58 @@ The algorithm used by **SLURM** — the dominant scheduler on Top500 supercomput
 This allows small jobs to fill GPU gaps without starving large jobs, improving utilization significantly under mixed workloads.
 
 Planning uses each job's **runtime estimate** (`Job.estimated_duration`), never its true duration, because a real scheduler only knows the time users requested. Set `WorkloadConfig.estimate_factor` (e.g. 3.0) to generate overestimates, as real users make; the default of 1.0 gives exact estimates.
+
+On a multi-node cluster the reservation is on the node where the pivot can start soonest. Jobs backfill freely onto the other nodes, and onto the reserved node under the two rules above.
+
+---
+
+## The service layer
+
+These features make the simulator about GPU-as-a-*Service*: what a provider runs, how tenants share it, and what it costs.
+
+### Nodes, GPU types and placement
+
+```yaml
+cluster:
+  nodes:
+    - {type: H100, nodes: 2, gpus_per_node: 8}
+    - {type: L4, nodes: 4, gpus_per_node: 4}
+  placement: best_fit        # or first_fit, worst_fit
+```
+
+| GPU type | Speed | Price per GPU per time unit |
+|----------|-------|-----------------------------|
+| `gpu` (default) | 1.0 | 1.0 |
+| `A100` | 1.0 | 1.0 |
+| `H100` | 2.0 | 1.8 |
+| `L4` | 0.35 | 0.25 |
+
+The figures are illustrative relative values, not benchmarks or list prices; override or add types with `cluster.gpu_types`. Job durations are measured on a speed-1.0 GPU, and a job on an H100 finishes in half the time. Jobs can be limited to certain types with `workload.gpu_type_choices`, e.g. `[[], [H100], [H100, A100]]` (an empty list means any type). Offered load is measured against the cluster's capacity in speed-1.0 GPUs.
+
+**Fragmentation matters.** At load 0.85, splitting 16 GPUs into 4 nodes of 4 raises FIFO's average wait from 3.2 to 17.6 time units: free GPUs end up scattered across nodes, and the head job blocks the queue. EASY Backfill barely notices (2.6 → 2.8), because it fills those scattered GPUs with small jobs. Best-fit placement, which packs nodes and keeps whole nodes free for wide jobs, gave a lower average wait than worst-fit for every scheduler and node layout tested.
+
+### Service tiers
+
+Each tenant can subscribe to a tier with `workload.tenant_tiers`, e.g. `{tenant_0: gold, tenant_1: silver, tenant_2: spot}`. Its jobs take the tier's terms:
+
+| Tier | Priority | Wait SLA | Price | Preemptible |
+|------|----------|----------|-------|-------------|
+| `gold` | 3 | 2 time units | 2.0× | no |
+| `silver` | 2 | 10 time units | 1.0× | no |
+| `bronze` | 1 | best effort | 0.7× | no |
+| `spot` | 0 | best effort | 0.3× | **yes** |
+
+Preemptive schedulers only ever evict preemptible jobs, so gold, silver and bronze jobs are never preempted. With **Priority (preemptive)** the tiers behave like an on-demand/spot cloud offering. At load 0.9 with one gold, one silver and one spot tenant, it cuts gold's average wait from 5.1 (FIFO) to 0.34 and its SLA misses from 169 to 14 per run. The spot jobs absorb about 385 preemptions per run, and their average wait (4.7) stays close to FIFO's (5.0). Summaries report `tier_<name>_jobs`, `_avg_wait`, `_p95_wait`, `_sla_wait_violations`, `_preemptions` and `_billed_cost` for each tier in use.
+
+### Quotas
+
+`cluster.quotas` caps the GPUs a tenant may hold at once, e.g. `{tenant_0: 8}`. A job over its tenant's quota waits even if GPUs are free. It doesn't block other tenants: as in SLURM, FIFO and EASY Backfill pass over a quota-held job, and no GPUs are held or preempted for it. With one tenant submitting 70% of the work at load 0.95, a quota of 8 GPUs on it keeps the light tenants' average wait near 2 time units under FIFO, against about 12 without the quota. The heavy tenant now waits about 97 time units and utilization falls to 0.70, because its quota is below its demand.
+
+### Cost
+
+Jobs are billed for the GPU-time they hold, at their GPU type's price times their tier's multiplier. Restart overhead and work redone after preemption are billed too. The summary reports `billed_cost` (what tenants pay) and `capacity_cost` (what the whole fleet costs over the run, busy or idle). It also reports `cost_per_work`, the fleet cost per unit of work delivered: on a uniform cluster that is 1 / utilization, so idle GPUs make work more expensive. `avg_job_cost` and per-tenant bills (`MetricsCollector.tenant_cost`) are also kept.
+
+The experiment CLI plots `cost_tradeoff.png`: cost per unit of work against average wait, one line per scheduler through the load points. For a fixed demand, running at a higher load means a smaller, cheaper cluster but longer waits. A scheduler whose line sits lower gets shorter waits for the same cost.
 
 ---
 
@@ -136,7 +192,9 @@ engine:                             # used when a scheduler preempts
 outdir: experiments/out
 ```
 
-Configs are checked strictly before anything runs: an unknown key, scheduler, scheduler option or invalid value stops the run with an error.
+Add a `cluster` section to describe nodes, GPU types, placement and quotas (it replaces `total_gpus`), and `tenant_tiers` or `gpu_type_choices` under `workload`; see [The service layer](#the-service-layer).
+
+Configs are checked strictly before anything runs: an unknown key, scheduler, scheduler option or invalid value stops the run with an error. So does a workload that could generate a job no node can hold, or a quota smaller than the largest job.
 
 ### Launch the interactive dashboard
 
@@ -144,11 +202,12 @@ Configs are checked strictly before anything runs: an unknown key, scheduler, sc
 streamlit run dashboard/app.py
 ```
 
-Adjust cluster size, offered load, tenants and schedulers in the sidebar — the dashboard re-runs the simulation live and shows:
+Adjust nodes, GPUs per node, GPU type, placement, offered load, tenants, service tiers, quotas and schedulers in the sidebar. The dashboard re-runs the simulation live and shows:
 - Metric cards + bar charts (slowdown, wait time, max wait, utilization, SLA violations)
-- Plotly Gantt chart of up to 200 jobs, colored by tenant
-- Fair-share gap and Jain index over per-tenant slowdown, per-tenant slowdown and GPU time
-- Per-job records (including preemptions) with CSV download
+- Plotly Gantt chart of up to 200 jobs, by tenant or by node
+- Fair-share gap and Jain index over per-tenant slowdown, per-tenant slowdown and bills
+- Per-tier wait and SLA violations
+- Per-job records (including node and preemptions) with CSV download
 
 ### Run the test suite
 
@@ -186,6 +245,22 @@ result = run_one(
 print(result.summary["preemptions"], result.summary["wasted_gpu_time"])
 ```
 
+Describe a multi-node or mixed-GPU cluster with `cluster` (the same mapping as the YAML section):
+
+```python
+from gdaas_sim import build_cluster
+
+spec = {"nodes": [{"type": "H100", "nodes": 2, "gpus_per_node": 8},
+                  {"type": "L4", "nodes": 4, "gpus_per_node": 4}],
+        "quotas": {"tenant_0": 12}}
+capacity = build_cluster(spec=spec).effective_gpus   # 37.6 speed-1.0 GPUs
+tiered = WorkloadConfig(n_jobs=500, seed=42,
+                        tenant_tiers={"tenant_0": "gold", "tenant_2": "spot"}
+                        ).with_load(0.85, capacity)
+result = run_one("priority-preempt", workload=tiered, cluster=spec)
+print(result.summary["tier_gold_avg_wait"], result.summary["cost_per_work"])
+```
+
 For lower-level control, build the pieces yourself:
 
 ```python
@@ -220,8 +295,13 @@ print(metrics.busy_gpu_time / (16 * engine.time))
 | **Wasted GPU-Time** | GPU-time spent on restart overhead, plus progress lost in `kill` mode |
 | **Useful Utilization** | Utilization excluding wasted GPU-time |
 | **Jobs Unfinished** | Jobs that arrived but hadn't finished when an `end_time` cutoff was reached |
+| **Billed Cost** | GPU-time held × GPU-type price × tier multiplier, summed over jobs |
+| **Capacity Cost** | Σ node GPUs × price × run length: the fleet's cost, busy or idle |
+| **Cost per Work** | `capacity_cost / work delivered` (speed-1.0 GPU-time of finished jobs). Lower is cheaper |
+| **Avg Job Cost** | Mean bill of finished jobs |
+| **Per-tier metrics** | `tier_<name>_{jobs, avg_wait, p95_wait, sla_wait_violations, preemptions, billed_cost}` when tenants have tiers |
 
-Wait times are measured to a job's **first** start; time a preempted job spends suspended shows up in turnaround and slowdown instead.
+Wait times are measured to a job's **first** start; time a preempted job spends suspended shows up in turnaround and slowdown instead. Slowdown is relative to a job's runtime on a speed-1.0 GPU, so a job on a slow GPU type has slowdown above 1 even if it never waited.
 
 Utilization is computed as a continuous-time integral: `MetricsCollector` tracks the currently-busy GPU count and integrates it incrementally at every job start/finish event, giving an exact result regardless of job overlap patterns.
 
@@ -240,10 +320,11 @@ GPU-as-a-service-DGaaS-simulator/
 │   ├── __init__.py              # Public API + __version__
 │   ├── runner.py                # SCHEDULERS registry, run_one(), summarize()
 │   ├── config.py                # ExperimentConfig (strict YAML loader, sweep builder)
+│   ├── service.py               # Service tiers (gold / silver / bronze / spot)
 │   ├── sim/
 │   │   └── engine.py            # SimEngine, Job, Event, SimulationStallError
 │   ├── cluster/
-│   │   └── cluster.py           # GPUCluster (allocate / release)
+│   │   └── cluster.py           # GPUCluster: nodes, GPU types, placement, quotas
 │   ├── scheduler/
 │   │   ├── base.py              # SchedulerBase ABC (incl. preemption hooks)
 │   │   ├── ranked.py            # RankedScheduler: shared SJF/EDF/Priority logic
@@ -255,7 +336,7 @@ GPU-as-a-service-DGaaS-simulator/
 │   │   ├── round_robin.py       # RoundRobinScheduler
 │   │   └── backfill.py          # EASYBackfillScheduler (SLURM-style)
 │   ├── metrics/
-│   │   └── collector.py         # MetricsCollector (utilization, wait, slowdown, fairness)
+│   │   └── collector.py         # MetricsCollector (utilization, wait, slowdown, fairness, cost)
 │   └── workloads/
 │       └── synthetic.py         # WorkloadConfig (incl. offered load), generate_synthetic()
 │
@@ -268,9 +349,11 @@ GPU-as-a-service-DGaaS-simulator/
 │   ├── test_config.py
 │   ├── test_runner.py           # Shared runner + CLI end-to-end
 │   ├── test_dashboard.py        # Headless Streamlit smoke tests
-│   ├── test_integration.py      # End-to-end: all 7 schedulers
+│   ├── test_integration.py      # End-to-end: every scheduler
 │   ├── test_golden.py           # Pinned headline metrics (golden/summary.json)
 │   ├── test_preemption.py       # Engine mechanics, preemptive schedulers, GPU-time conservation
+│   ├── test_topology.py         # Nodes, placement, GPU types, per-node preemption/backfill, cost
+│   ├── test_service.py          # Quotas and service tiers
 │   └── test_schedulers/         # One file per scheduler
 │
 ├── experiments/
@@ -318,7 +401,7 @@ These change the reported numbers, so results from earlier versions are not comp
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md) for the full plan to v1.0. Done: Phases 0–2 (foundation, trustworthy metrics, scheduler fidelity including preemption). Still to come: node topology and heterogeneous GPU types, a cost model and service tiers, trace replay, and the v1.0 release.
+See [ROADMAP.md](ROADMAP.md) for the full plan to v1.0. Done: Phases 0–3 (foundation, trustworthy metrics, scheduler fidelity including preemption, and the service layer: nodes, GPU types, cost, tiers and quotas). Still to come: richer workloads and trace replay, and the v1.0 release.
 
 ---
 

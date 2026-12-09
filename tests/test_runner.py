@@ -19,7 +19,7 @@ SUMMARY_KEYS = {
     "avg_wait", "p50_wait", "p95_wait", "p99_wait", "max_wait", "avg_turnaround",
     "avg_slowdown", "p95_slowdown", "sla_wait_violations", "sla_deadline_violations",
     "jain_slowdown", "jain_gpu_time", "fair_share_gap", "preemptions", "wasted_gpu_time",
-    "useful_utilization",
+    "useful_utilization", "billed_cost", "capacity_cost", "cost_per_work", "avg_job_cost",
 }
 
 
@@ -95,6 +95,7 @@ def test_cli_end_to_end(tmp_path):
     assert set(df["scheduler"]) == {"fifo", "backfill"}
     assert sorted(df["load"].round(6).unique()) == [0.6, 0.9]
     assert (outdir / "avg_slowdown.png").exists()
+    assert (outdir / "cost_tradeoff.png").exists()
 
 
 def test_cli_bad_config_exits_with_error(tmp_path):
@@ -123,3 +124,24 @@ def test_fair_share_has_lowest_gap_with_skewed_tenants():
     wl = WorkloadConfig(n_jobs=600, seed=1, tenant_mix=(0.7, 0.2, 0.1)).with_load(0.95, 16)
     gaps = {name: run_one(name, 16, wl).summary["fair_share_gap"] for name in ("fifo", "fair")}
     assert gaps["fair"] < gaps["fifo"]
+
+
+def test_run_one_on_a_heterogeneous_cluster():
+    spec = {"nodes": [{"type": "H100", "nodes": 2, "gpus_per_node": 4},
+                      {"type": "L4", "nodes": 2, "gpus_per_node": 4}]}
+    wl = WorkloadConfig(n_jobs=150, seed=3, gpu_type_choices=[[], ["H100"]]).with_load(
+        0.8, total_gpus=2 * 4 * 2.0 + 2 * 4 * 0.35
+    )
+    r = run_one("backfill", workload=wl, cluster=spec)
+    assert r.total_gpus == 16 and r.summary["total_gpus"] == 16
+    assert r.summary["load"] == pytest.approx(0.8)
+    assert r.summary["jobs_finished"] == 150
+    assert {j.gpu_type for j in r.jobs} == {"H100", "L4"}
+    assert all(j.gpu_type == "H100" for j in r.jobs if j.allowed_gpu_types == ("H100",))
+
+
+def test_run_one_needs_a_workload_and_a_cluster():
+    with pytest.raises(ValueError, match="workload"):
+        run_one("fifo", 4)
+    with pytest.raises(ValueError, match="total_gpus or cluster nodes"):
+        run_one("fifo", workload=WorkloadConfig(n_jobs=5))

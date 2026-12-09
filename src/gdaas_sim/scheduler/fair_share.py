@@ -68,7 +68,7 @@ class TenantFairScheduler(SchedulerBase):
         chosen_share: Optional[float] = None
 
         for job in self._waiting.values():
-            if job.gpus_required > available_gpus:
+            if not self.fits(job, available_gpus):
                 continue
 
             share = self.normalized_usage(job.tenant_id)

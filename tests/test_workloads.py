@@ -156,3 +156,20 @@ def test_tenant_mix_skews_submissions():
 def test_invalid_tenant_mix_raises(mix):
     with pytest.raises(ValueError, match="tenant_mix"):
         WorkloadConfig(n_tenants=3, tenant_mix=mix)
+
+
+def test_gpu_type_choices_are_sampled_and_leave_other_draws_unchanged():
+    base = WorkloadConfig(n_jobs=300, seed=4)
+    typed = WorkloadConfig(n_jobs=300, seed=4, gpu_type_choices=[[], ["H100"], ["H100", "A100"]])
+    plain_jobs, typed_jobs = generate_synthetic(base), generate_synthetic(typed)
+    assert all(j.allowed_gpu_types is None for j in plain_jobs)
+    seen = {j.allowed_gpu_types for j in typed_jobs}
+    assert seen == {None, ("H100",), ("H100", "A100")}
+    for a, b in zip(plain_jobs, typed_jobs):
+        assert (a.arrival_time, a.duration, a.gpus_required, a.tenant_id) == \
+               (b.arrival_time, b.duration, b.gpus_required, b.tenant_id)
+
+
+def test_empty_gpu_type_choices_raise():
+    with pytest.raises(ValueError, match="gpu_type_choices"):
+        WorkloadConfig(gpu_type_choices=[])

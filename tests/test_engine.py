@@ -90,7 +90,7 @@ def test_end_time_stops_simulation():
 def test_job_larger_than_cluster_raises():
     """A job that can never fit must fail loudly instead of deadlocking the queue."""
     jobs = [Job("big", 0.0, 5.0, gpus_required=8), Job("small", 1.0, 2.0)]
-    with pytest.raises(ValueError, match="needs 8 GPUs but the cluster only has 4"):
+    with pytest.raises(ValueError, match="needs 8 GPUs on one node"):
         _run(jobs, total_gpus=4)
 
 

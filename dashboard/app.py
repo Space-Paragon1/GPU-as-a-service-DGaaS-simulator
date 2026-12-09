@@ -25,7 +25,9 @@ st.set_page_config(
 
 import plotly.express as px
 
+from gdaas_sim.cluster.cluster import GPU_TYPES, build_cluster
 from gdaas_sim.runner import SCHEDULER_LABELS, SCHEDULERS, run_one
+from gdaas_sim.service import SERVICE_TIERS
 from gdaas_sim.workloads.synthetic import WorkloadConfig
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -44,20 +46,65 @@ COLORS = {
 }
 
 
+NO_TIER = "none"
+
+
+def tier_label(tier: str) -> str:
+    if tier == NO_TIER:
+        return "No tier"
+    t = SERVICE_TIERS[tier]
+    sla = f"wait ≤ {t.max_wait:g}" if t.max_wait is not None else "best effort"
+    kind = "preemptible" if t.preemptible else "on-demand"
+    return f"{tier.title()} ({kind}, {sla}, {t.price_multiplier:g}x price)"
+
+
+PLACEMENT_LABELS = {
+    "best_fit": "Best fit (pack nodes)",
+    "first_fit": "First fit",
+    "worst_fit": "Worst fit (spread load)",
+}
+
+
+def cluster_spec(
+    nodes: int, gpus_per_node: int, placement: str, gpu_type: str, quota: int = 0,
+    n_tenants: int = 0,
+) -> dict:
+    spec = {"nodes": [{"type": gpu_type, "nodes": nodes, "gpus_per_node": gpus_per_node}],
+            "placement": placement}
+    if quota:
+        spec["quotas"] = {f"tenant_{i}": quota for i in range(n_tenants)}
+    return spec
+
+
+def gpu_choices(gpus_per_node: int) -> tuple:
+    """The default job-size mix, without sizes wider than a node."""
+    return tuple(g for g in WorkloadConfig().gpu_req_choices if g <= gpus_per_node)
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Simulation runner (cached so re-renders don't re-run the sim)
 # ──────────────────────────────────────────────────────────────────────────────
 @st.cache_data(show_spinner=False)
 def run_simulation(
     scheduler: str,
-    total_gpus: int,
+    nodes: int,
+    gpus_per_node: int,
+    placement: str,
+    gpu_type: str,
     n_jobs: int,
     load: float,
     n_tenants: int,
     seed: int,
+    tiers: tuple = (),
+    quota: int = 0,
 ) -> dict:
-    workload = WorkloadConfig(n_jobs=n_jobs, n_tenants=n_tenants, seed=seed)
-    result = run_one(scheduler, total_gpus, workload.with_load(load, total_gpus))
+    spec = cluster_spec(nodes, gpus_per_node, placement, gpu_type, quota, n_tenants)
+    tenant_tiers = {f"tenant_{i}": t for i, t in enumerate(tiers) if t != NO_TIER} or None
+    workload = WorkloadConfig(n_jobs=n_jobs, n_tenants=n_tenants, seed=seed,
+                              gpu_req_choices=gpu_choices(gpus_per_node),
+                              tenant_tiers=tenant_tiers)
+    capacity = build_cluster(spec=spec).effective_gpus
+    result = run_one(scheduler, workload=workload.with_load(load, capacity), cluster=spec)
     m = result.metrics
 
     job_records = [
@@ -71,6 +118,7 @@ def run_simulation(
             "duration":  round(j.duration, 3),
             "gpus":      j.gpus_required,
             "priority":  j.priority,
+            "node":      j.node_id,
             "preemptions": j.preemptions,
         }
         for j in result.jobs
@@ -86,13 +134,29 @@ def run_simulation(
             "mean_wait":     sum(waits) / len(waits) if waits else 0.0,
             "mean_slowdown": sum(slowdowns) / len(slowdowns),
             "gpu_time":      m.tenant_gpu_time.get(tenant, 0.0),
+            "bill":          m.tenant_cost.get(tenant, 0.0),
         })
+
+    s = result.summary
+    tier_records = [
+        {
+            "tier":          tier,
+            "jobs":          s[f"tier_{tier}_jobs"],
+            "avg_wait":      s[f"tier_{tier}_avg_wait"],
+            "p95_wait":      s[f"tier_{tier}_p95_wait"],
+            "sla_violations": s[f"tier_{tier}_sla_wait_violations"],
+            "preemptions":   s[f"tier_{tier}_preemptions"],
+            "billed_cost":   s[f"tier_{tier}_billed_cost"],
+        }
+        for tier in SERVICE_TIERS if f"tier_{tier}_jobs" in s
+    ]
 
     return {
         "label":     SCHEDULER_LABELS[scheduler],
         "summary":   result.summary,
         "job_df":    pd.DataFrame(job_records),
         "tenant_df": pd.DataFrame(tenant_records),
+        "tier_df":   pd.DataFrame(tier_records),
     }
 
 
@@ -105,7 +169,24 @@ with st.sidebar:
     st.divider()
 
     st.subheader("Cluster")
-    total_gpus = st.slider("Total GPUs", min_value=4, max_value=64, value=16, step=4)
+    nodes = st.slider("Nodes", min_value=1, max_value=16, value=2)
+    gpus_per_node = st.select_slider("GPUs per node", options=[2, 4, 8, 16], value=8)
+    total_gpus = nodes * gpus_per_node
+    placement = st.selectbox(
+        "Placement policy", list(PLACEMENT_LABELS), format_func=PLACEMENT_LABELS.get,
+        help="Which node a job goes to when several have room. A job's GPUs must "
+             "all be on one node, so packing nodes leaves room for wide jobs.",
+    )
+    gpu_type = st.selectbox(
+        "GPU type", list(GPU_TYPES),
+        format_func=lambda t: (
+            f"{'Reference GPU' if t == 'gpu' else t} "
+            f"(speed {GPU_TYPES[t].speed:g}x, {GPU_TYPES[t].price:g}/GPU-unit)"
+        ),
+        help="Speed scales how fast jobs run (durations are on a speed-1.0 GPU); "
+             "price is the cost per GPU per time unit. Figures are illustrative.",
+    )
+    st.caption(f"= {total_gpus} GPUs. Each job runs on a single node.")
 
     st.subheader("Workload")
     n_jobs = st.slider("Number of Jobs", 50, 1000, 300, step=50)
@@ -115,12 +196,38 @@ with st.sidebar:
              "Schedulers only differ once the cluster is busy (roughly ρ ≥ 0.7). "
              "Above 1.0 the queue grows without bound.",
     )
-    rate = WorkloadConfig().with_load(load, total_gpus).arrival_rate
+    rate = WorkloadConfig(gpu_req_choices=gpu_choices(gpus_per_node)).with_load(
+        load, total_gpus * GPU_TYPES[gpu_type].speed
+    ).arrival_rate
     st.caption(f"= {rate:.3f} jobs per time unit")
     if load > 1.0:
         st.warning("Load above 1.0: the cluster can't keep up and the queue keeps growing.")
     n_tenants = st.slider("Number of Tenants", 1, 8, 3)
     seed = st.number_input("Random Seed", min_value=0, max_value=9999, value=42)
+
+    st.subheader("Service")
+    with st.expander("Tiers and quotas"):
+        st.caption(
+            "Gold, silver and bronze are on-demand: never preempted. Spot is cheap and "
+            "preemptible. A tier sets its jobs' priority, wait SLA and price. Use "
+            "**Priority (preemptive)** to serve tiers in order and evict spot jobs."
+        )
+        tiers = tuple(
+            st.selectbox(
+                f"tenant_{i}", [NO_TIER, *SERVICE_TIERS], key=f"tier_{i}",
+                format_func=tier_label,
+            )
+            for i in range(n_tenants)
+        )
+        largest_job = max(gpu_choices(gpus_per_node))
+        quota = 0
+        if st.checkbox("Limit GPUs per tenant"):
+            quota = st.slider(
+                "GPU quota per tenant", largest_job, total_gpus,
+                max(largest_job, total_gpus // 2),
+                help="The most GPUs one tenant's jobs may hold at once. Jobs over "
+                     "the quota wait even if GPUs are free.",
+            )
 
     st.subheader("Schedulers to Compare")
     selected = []
@@ -134,8 +241,10 @@ with st.sidebar:
         # Remember what was run, so the results stay on screen when another
         # widget (e.g. the Gantt selector) triggers a rerun
         st.session_state["run_params"] = dict(
-            schedulers=list(selected), total_gpus=total_gpus, n_jobs=n_jobs,
-            load=load, n_tenants=n_tenants, seed=int(seed),
+            schedulers=list(selected), nodes=nodes, gpus_per_node=gpus_per_node,
+            placement=placement, gpu_type=gpu_type, n_jobs=n_jobs, load=load,
+            n_tenants=n_tenants, tiers=tiers, quota=quota,
+            seed=int(seed),
         )
 
     st.caption(
@@ -148,7 +257,7 @@ with st.sidebar:
 # ──────────────────────────────────────────────────────────────────────────────
 st.title("GDaaS Simulator — GPU Scheduling Research Dashboard")
 st.markdown(
-    "Compare **7 GPU scheduling algorithms** across utilization, wait time, slowdown, "
+    f"Compare **{len(SCHEDULERS)} GPU schedulers** across utilization, wait time, slowdown, "
     "SLA compliance, and multi-tenant fairness using a "
     "discrete-event simulation engine built from scratch."
 )
@@ -175,13 +284,16 @@ for i, key in enumerate(params["schedulers"]):
         (i + 1) / len(params["schedulers"]), text=f"Running {SCHEDULER_LABELS[key]}..."
     )
     results.append(run_simulation(
-        key, params["total_gpus"], params["n_jobs"], params["load"],
-        params["n_tenants"], params["seed"],
+        key, params["nodes"], params["gpus_per_node"], params["placement"],
+        params["gpu_type"], params["n_jobs"], params["load"], params["n_tenants"], params["seed"],
+        params["tiers"], params["quota"],
     ))
 prog.empty()
 
 st.caption(
-    f"{params['total_gpus']} GPUs · {params['n_jobs']} jobs · "
+    f"{params['nodes']} nodes × {params['gpus_per_node']} "
+    f"{'GPUs' if params['gpu_type'] == 'gpu' else params['gpu_type'] + ' GPUs'} · "
+    f"{params['placement'].replace('_', ' ')} · {params['n_jobs']} jobs · "
     f"load ρ = {params['load']:.2f} · {params['n_tenants']} tenants · seed {params['seed']}"
 )
 
@@ -201,6 +313,8 @@ df_results = pd.DataFrame([
         "Fair-Share Gap":  r["summary"]["fair_share_gap"],
         "Preemptions":     r["summary"]["preemptions"],
         "Useful Util.":    r["summary"]["useful_utilization"],
+        "Billed Cost":     r["summary"]["billed_cost"],
+        "Cost / Work":     r["summary"]["cost_per_work"],
         "Jobs Finished":   r["summary"]["jobs_finished"],
         "Sim End Time":    r["summary"]["sim_end_time"],
     }
@@ -220,8 +334,8 @@ def bar(metric: str, title: str, fmt: str, **kwargs) -> None:
 # ──────────────────────────────────────────────────────────────────────────────
 # Tabs
 # ──────────────────────────────────────────────────────────────────────────────
-tab_results, tab_gantt, tab_fairness, tab_data = st.tabs(
-    ["📊 Results", "📅 Job Timeline (Gantt)", "⚖️ Fairness", "🗂️ Raw Data"]
+tab_results, tab_gantt, tab_fairness, tab_tiers, tab_data = st.tabs(
+    ["📊 Results", "📅 Job Timeline (Gantt)", "⚖️ Fairness", "🎖️ Service Tiers", "🗂️ Raw Data"]
 )
 
 # ── Tab 1: Results ────────────────────────────────────────────────────────────
@@ -289,6 +403,8 @@ with tab_gantt:
         gantt_r = results[0]
 
     max_jobs = st.slider("Max jobs to display", 20, 200, 80, step=10)
+    rows_by = st.radio("Rows", ["Tenant", "Node"], horizontal=True)
+    row_col = "tenant_id" if rows_by == "Tenant" else "node"
     df_gantt = gantt_r["job_df"].head(max_jobs).copy()
 
     if df_gantt.empty:
@@ -303,10 +419,11 @@ with tab_gantt:
             df_gantt,
             x_start="Start",
             x_end="Finish",
-            y="tenant_id",
+            y=row_col,
             color="tenant_id",
             hover_data={
                 "job_id": True,
+                "node": True,
                 "wait": True,
                 "duration": True,
                 "gpus": True,
@@ -316,15 +433,15 @@ with tab_gantt:
             },
             title=f"Job Execution Timeline — {gantt_r['label']} "
                   f"(first {len(df_gantt)} jobs)",
-            labels={"tenant_id": "Tenant"},
+            labels={"tenant_id": "Tenant", "node": "Node"},
         )
         fig.update_yaxes(categoryorder="category ascending")
         fig.update_layout(height=400)
         st.plotly_chart(fig, width="stretch")
 
         st.caption(
-            "Each bar = one job.  Bars are coloured by tenant.  "
-            "Hover for wait time, duration, GPU count, and priority."
+            "Each bar = one job (its first start to its finish).  Bars are coloured "
+            "by tenant.  Hover for wait time, duration, GPU count, node and priority."
         )
 
 
@@ -360,11 +477,12 @@ with tab_fairness:
         )
         st.plotly_chart(fig, width="stretch")
 
-    st.subheader("Per-Tenant GPU Time")
+    st.subheader("Per-Tenant Bill")
     st.caption(
-        "Once every job has finished, each tenant's total GPU time is fixed by the "
-        "workload, so these shares are the same for every scheduler. They show "
-        "demand, not fairness."
+        "Each tenant pays for the GPU-time its jobs hold, at the GPU type's price, "
+        "including restart overhead and work redone after preemption. Without "
+        "preemption these shares follow the workload and are the same for every "
+        "scheduler, so they show demand, not fairness."
     )
     cols = st.columns(min(len(results), 4))
     for col, r in zip(cols, results):
@@ -372,7 +490,7 @@ with tab_fairness:
             tdf = r["tenant_df"]
             if not tdf.empty:
                 fig = px.pie(
-                    tdf, names="tenant_id", values="gpu_time",
+                    tdf, names="tenant_id", values="bill",
                     title=r["label"],
                     color_discrete_sequence=px.colors.qualitative.Set2,
                 )
@@ -381,7 +499,35 @@ with tab_fairness:
                 st.plotly_chart(fig, width="stretch")
 
 
-# ── Tab 4: Raw Data ───────────────────────────────────────────────────────────
+# ── Tab 4: Service Tiers ──────────────────────────────────────────────────────
+with tab_tiers:
+    tier_df = pd.concat(
+        [r["tier_df"].assign(Scheduler=r["label"]) for r in results if not r["tier_df"].empty],
+        ignore_index=True,
+    ) if any(not r["tier_df"].empty for r in results) else pd.DataFrame()
+    if tier_df.empty:
+        st.info("Assign tenants to service tiers in the sidebar (Service → Tiers and quotas).")
+    else:
+        st.caption(
+            "Wait SLA: gold 2, silver 10 time units; bronze and spot are best effort. "
+            "Bills include the tier's price multiplier (gold 2x, bronze 0.7x, spot 0.3x)."
+        )
+        col_w, col_s = st.columns(2)
+        with col_w:
+            fig = px.bar(tier_df, x="tier", y="avg_wait", color="Scheduler", barmode="group",
+                         color_discrete_map=color_map, title="Average Wait by Tier",
+                         labels={"tier": "Tier", "avg_wait": "Avg wait"})
+            st.plotly_chart(fig, width="stretch")
+        with col_s:
+            fig = px.bar(tier_df, x="tier", y="sla_violations", color="Scheduler",
+                         barmode="group", color_discrete_map=color_map,
+                         title="Wait-SLA Violations by Tier",
+                         labels={"tier": "Tier", "sla_violations": "Violations"})
+            st.plotly_chart(fig, width="stretch")
+        st.dataframe(tier_df, width="stretch")
+
+
+# ── Tab 5: Raw Data ───────────────────────────────────────────────────────────
 with tab_data:
     st.subheader("Simulation Summary")
     st.dataframe(df_results, width="stretch")

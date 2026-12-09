@@ -37,7 +37,8 @@ def test_results_survive_rerun_from_other_widgets():
     """Regression: changing the Gantt selector used to clear the results."""
     at = _app()
     at.button[0].click().run()
-    at.selectbox[0].select("SJF").run()
+    gantt = next(s for s in at.selectbox if s.label.startswith("Select scheduler"))
+    gantt.select("SJF").run()
     assert not at.exception, at.exception
     assert len(at.metric) == 15
 
@@ -49,3 +50,33 @@ def test_dashboard_runs_preemptive_scheduler():
     at.button[0].click().run()
     assert not at.exception, at.exception
     assert len(at.metric) == 20  # 4 schedulers x 5 cards
+
+
+def test_dashboard_cluster_controls():
+    """Three 2-GPU nodes with worst-fit placement; Gantt rows by node."""
+    at = _app()
+    sliders = {s.label: s for s in at.slider}
+    sliders["Nodes"].set_value(3).run()
+    next(s for s in at.select_slider if s.label == "GPUs per node").set_value(2).run()
+    next(s for s in at.selectbox if s.label == "Placement policy").select("worst_fit").run()
+    at.button[0].click().run()
+    assert not at.exception, at.exception
+    next(s for s in at.selectbox if s.label == "GPU type").select("H100").run()
+    at.button[0].click().run()
+    assert not at.exception, at.exception
+    assert any("3 nodes × 2 H100 GPUs" in c.value for c in at.caption)
+    at.radio[0].set_value("Node").run()
+    assert not at.exception, at.exception
+
+
+def test_dashboard_service_tiers_and_quota():
+    at = _app()
+    for i, tier in enumerate(["gold", "silver", "spot"]):
+        next(s for s in at.selectbox if s.label == f"tenant_{i}").select(tier).run()
+    next(c for c in at.checkbox if c.label == "Limit GPUs per tenant").check().run()
+    labels = [c.label for c in at.checkbox]
+    at.checkbox[labels.index("Priority (preemptive)")].check().run()
+    at.button[0].click().run()
+    assert not at.exception, at.exception
+    assert not any("Assign tenants to service tiers" in i.value for i in at.info)
+    assert len(at.dataframe) >= 2  # tier table + summary

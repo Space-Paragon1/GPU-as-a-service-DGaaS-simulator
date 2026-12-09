@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import heapq
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 
 @dataclass(order=True)
@@ -35,10 +35,22 @@ class Job:
     # only see this, never the true duration. None = a perfect estimate.
     estimated_duration: Optional[float] = None
 
+    # GPU types the job can run on (e.g. ("H100", "A100")). None = any type.
+    # duration is measured on a reference GPU (speed 1.0); on a GPU type with
+    # speed s the job runs for duration / s.
+    allowed_gpu_types: Optional[Tuple[str, ...]] = None
+
+    # Service terms, usually set from the tenant's service tier
+    tier: Optional[str] = None
+    preemptible: bool = True        # preemptive schedulers may evict it
+    price_multiplier: float = 1.0   # applied to the GPU price when billing
+
     # Filled by simulator
     start_time: Optional[float] = None   # first time the job started running
     finish_time: Optional[float] = None
     preemptions: int = 0                 # times the job was evicted and requeued
+    node_id: Optional[str] = None        # node of the latest (or current) run
+    gpu_type: Optional[str] = None       # GPU type of that node
 
     @property
     def runtime_estimate(self) -> float:
@@ -103,9 +115,10 @@ class SimEngine:
     def _reset_run_state(self) -> None:
         self._running: Dict[str, Job] = {}
         self._gen: Dict[str, int] = {}          # job_id -> current run generation
-        self._remaining: Dict[str, float] = {}  # job_id -> work left
+        self._remaining: Dict[str, float] = {}  # job_id -> work left (reference-GPU time)
         self._seg_start: Dict[str, float] = {}  # job_id -> start of current run segment
         self._seg_overhead: Dict[str, float] = {}  # job_id -> restart overhead in segment
+        self._seg_speed: Dict[str, float] = {}  # job_id -> GPU speed in segment
 
     def schedule_event(self, time: float, kind: str, job_id: str, gen: int = 0) -> None:
         self._seq += 1
@@ -145,10 +158,19 @@ class SimEngine:
                 raise ValueError(
                     f"Job {j.job_id}: gpus_required must be >= 1, got {j.gpus_required}"
                 )
-            if j.gpus_required > cluster.total_gpus:
+            if not cluster.could_ever_place(j):
+                quota = cluster.quota_of(j.tenant_id)
+                if quota is not None and j.gpus_required > quota:
+                    raise ValueError(
+                        f"Job {j.job_id} needs {j.gpus_required} GPUs but tenant "
+                        f"{j.tenant_id}'s quota is {quota}; it could never run"
+                    )
+                types = (
+                    f" of type {'/'.join(j.allowed_gpu_types)}" if j.allowed_gpu_types else ""
+                )
                 raise ValueError(
-                    f"Job {j.job_id} needs {j.gpus_required} GPUs but the cluster only "
-                    f"has {cluster.total_gpus}; it could never run"
+                    f"Job {j.job_id} needs {j.gpus_required} GPUs{types} on one node, but "
+                    f"no node in the cluster has that many; it could never run"
                 )
             if j.duration < 0:
                 raise ValueError(f"Job {j.job_id}: duration must be >= 0, got {j.duration}")
@@ -159,11 +181,15 @@ class SimEngine:
             j.start_time = None
             j.finish_time = None
             j.preemptions = 0
+            j.node_id = None
+            j.gpu_type = None
             self.jobs[j.job_id] = j
             self._gen[j.job_id] = 0
             self._remaining[j.job_id] = j.duration
             self.schedule_event(j.arrival_time, "ARRIVE", j.job_id)
 
+        if hasattr(scheduler, "bind_cluster"):
+            scheduler.bind_cluster(cluster)
         if hasattr(metrics, "on_run_start"):
             metrics.on_run_start(cluster)
 
@@ -188,9 +214,10 @@ class SimEngine:
 
             elif ev.kind == "FINISH":
                 job = self.jobs[ev.job_id]
-                cluster.release(job.gpus_required)
+                cluster.release(job)
                 del self._running[job.job_id]
                 self._seg_start.pop(job.job_id)
+                self._seg_speed.pop(job.job_id)
                 overhead = self._seg_overhead.pop(job.job_id)
                 job.finish_time = self.time
                 scheduler.on_job_finish(job, now=self.time)
@@ -257,54 +284,65 @@ class SimEngine:
                 )
 
     def _dispatch_runnable(self, cluster, scheduler, metrics) -> int:
-        """Start jobs while the scheduler has runnable ones. Returns how many started."""
+        """
+        Start jobs while the scheduler has runnable ones. Returns how many started.
+
+        ``pick_next`` returns a Job (placed by the cluster's placement policy)
+        or a ``(job, node_id)`` pair to place it on a specific node.
+        """
         started = 0
         while True:
-            job = scheduler.pick_next(now=self.time, available_gpus=cluster.available_gpus)
-            if job is None:
+            choice = scheduler.pick_next(now=self.time, available_gpus=cluster.available_gpus)
+            if choice is None:
                 return started
+            job, node_id = choice if isinstance(choice, tuple) else (choice, None)
 
-            if job.gpus_required > cluster.available_gpus:
+            if not cluster.can_place(job, node_id):
                 # Scheduler gave a non-runnable job; stop to avoid infinite loops.
                 scheduler.on_job_blocked(job, now=self.time)
                 return started
 
-            self._start(job, cluster, scheduler, metrics)
+            self._start(job, node_id, cluster, scheduler, metrics)
             started += 1
 
-    def _start(self, job: Job, cluster, scheduler, metrics) -> None:
-        cluster.allocate(job.gpus_required)
+    def _start(self, job: Job, node_id: Optional[str], cluster, scheduler, metrics) -> None:
+        node = cluster.allocate(job, node_id)
+        job.node_id = node.node_id
+        job.gpu_type = node.gpu_type
         if job.start_time is None:
             job.start_time = self.time
         job.finish_time = None
 
         overhead = self.restart_overhead if job.preemptions > 0 else 0.0
+        speed = cluster.speed(node.node_id)
         self._running[job.job_id] = job
         self._seg_start[job.job_id] = self.time
         self._seg_overhead[job.job_id] = overhead
+        self._seg_speed[job.job_id] = speed
 
         scheduler.on_job_start(job, now=self.time)
         metrics.on_job_start(job, now=self.time)
 
         self.schedule_event(
-            self.time + overhead + self._remaining[job.job_id], "FINISH", job.job_id,
+            self.time + overhead + self._remaining[job.job_id] / speed, "FINISH", job.job_id,
             gen=self._gen[job.job_id],
         )
 
     def _preempt(self, job: Job, cluster, scheduler, metrics) -> None:
         elapsed = self.time - self._seg_start.pop(job.job_id)
         overhead = self._seg_overhead.pop(job.job_id)
+        speed = self._seg_speed.pop(job.job_id)
         overhead_spent = min(elapsed, overhead)
-        progress = elapsed - overhead_spent
+        run_time = elapsed - overhead_spent  # time spent doing work
 
         if self.preemption_mode == "checkpoint":
-            self._remaining[job.job_id] -= progress
+            self._remaining[job.job_id] = max(0.0, self._remaining[job.job_id] - run_time * speed)
             wasted = overhead_spent
         else:  # kill: all progress is lost
             self._remaining[job.job_id] = job.duration
-            wasted = overhead_spent + progress
+            wasted = overhead_spent + run_time
 
-        cluster.release(job.gpus_required)
+        cluster.release(job)
         del self._running[job.job_id]
         self._gen[job.job_id] += 1  # invalidates the pending FINISH event
         job.preemptions += 1

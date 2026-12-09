@@ -1,6 +1,6 @@
 # GDaaS Simulator Roadmap
 
-Plan for taking the simulator from v0.2.0 to a finished v1.0. Last updated 2026-12-06.
+Plan for taking the simulator from v0.2.0 to a finished v1.0. Last updated 2026-12-09; the package is now v0.5.0 (Phases 0–3).
 
 ## Where things stand
 
@@ -16,8 +16,10 @@ failure modes. Those have to be fixed before new features are worth building on 
 
 Measured on 16 GPUs, 800 jobs, seed 1, unless noted.
 
-**Status (2026-12-06):** Phases 0 and 1 (merged in PR #1) fixed #1–#6, #11, #12 and #14. Phase 2 fixed #7, #8, #9 and #10. #13 is fixed apart from per-run output directories
-(Phase 4). The test suite has 280 tests at 99% coverage.
+**Status (2026-12-09):** Phases 0 and 1 (merged in PR #1) fixed #1–#6, #11, #12 and #14. Phase 2
+(PR #2) fixed #7, #8, #9 and #10. #13 is fixed apart from per-run output directories (Phase 4).
+Phase 3, the service layer, is done apart from the MIG stretch goal. The test suite has 348 tests
+at 99% coverage.
 
 | # | Problem | Evidence | Where |
 |---|---------|----------|-------|
@@ -98,10 +100,10 @@ to 3.38 (FIFO), and slowdown fairness from 0.976 (Round Robin) to 0.999 (Backfil
 
 These features make it a GPU-as-a-Service simulator rather than a generic batch scheduler.
 
-- [ ] **L** Node topology: the cluster becomes nodes × GPUs-per-node, and multi-GPU jobs must fit on one node (gang placement). This creates fragmentation, which is what makes backfill and placement policies matter
-- [ ] **L** Heterogeneous GPU types (e.g. A100/H100/L4 pools) with speed factors. Jobs list acceptable types
-- [ ] **M** Cost model: per-type $/GPU-hour, per-tenant bill, cost per job, and a utilization-vs-cost tradeoff plot
-- [ ] **M** Service tiers: per-tenant quotas and gold/silver/bronze SLA classes. Optional on-demand vs spot tier (spot jobs are preemptible, built on Phase 2)
+- [x] **L** Node topology: the cluster becomes nodes × GPUs-per-node, and multi-GPU jobs must fit on one node (gang placement). This creates fragmentation, which is what makes backfill and placement policies matter. *Added best/first/worst-fit placement. Preemption evicts from a single node, and EASY Backfill reserves the node where the pivot starts soonest. At load 0.85, 4 nodes of 4 GPUs raise FIFO's average wait from 3.2 to 17.6 versus one 16-GPU node, while EASY Backfill goes from 2.6 to 2.8.*
+- [x] **L** Heterogeneous GPU types (e.g. A100/H100/L4 pools) with speed factors. Jobs list acceptable types (`WorkloadConfig.gpu_type_choices`). *Durations are on a speed-1.0 GPU, and offered load is measured against capacity in speed-1.0 GPUs*
+- [x] **M** Cost model: per-type price per GPU per time unit, per-tenant bill, cost per job, and a utilization-vs-cost tradeoff plot. *Plotted as cost per unit of work vs average wait across load points (`cost_tradeoff.png`). Prices in the defaults are illustrative relative figures*
+- [x] **M** Service tiers: per-tenant quotas and gold/silver/bronze SLA classes, plus a preemptible spot tier. *Tiers are assigned per tenant and set the jobs' priority, wait SLA, price multiplier and preemptibility. At load 0.9, Priority (preemptive) cuts gold's average wait from 5.1 under FIFO to 0.34. Quota-held jobs don't block other tenants (FIFO and Backfill pass over them, as SLURM does)*
 - [ ] **L** *Stretch:* fractional GPUs / MIG partitioning
 
 ### Phase 4: Workloads & experiments (v0.6.0)

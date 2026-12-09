@@ -165,6 +165,47 @@ def make_plots(df: pd.DataFrame, schedulers: List[str], outdir: str) -> None:
         fig.savefig(fig_path, dpi=160, bbox_inches="tight")
         plt.close(fig)
         console.print(f"  [green]Wrote[/green] {fig_path}")
+    make_cost_tradeoff_plot(df, schedulers, outdir)
+
+
+def make_cost_tradeoff_plot(df: pd.DataFrame, schedulers: List[str], outdir: str) -> None:
+    """
+    Fleet cost per unit of work against average wait, one line per scheduler
+    through the load points. For a fixed demand, a higher load means a smaller
+    cluster: cheaper per unit of work, but jobs wait longer. A scheduler whose
+    line sits lower keeps waits down at the same cost.
+    """
+    fig, ax = plt.subplots(figsize=(8, 5))
+    for sch in schedulers:
+        sub = (
+            df[df["scheduler"] == sch]
+            .groupby("load")[["cost_per_work", "avg_wait"]]
+            .mean()
+            .reset_index()
+            .sort_values("load")
+        )
+        if sub.empty:
+            continue
+        ax.plot(sub["cost_per_work"], sub["avg_wait"], marker="o", linewidth=2, markersize=7,
+                label=SCHEDULER_LABELS.get(sch, sch), color=COLORS.get(sch))
+    if not df.empty:
+        # Label each load point once, on the first scheduler's line
+        first = df[df["scheduler"] == schedulers[0]].groupby("load")[
+            ["cost_per_work", "avg_wait"]].mean()
+        for load, row in first.iterrows():
+            ax.annotate(f"ρ={load:.2f}", (row["cost_per_work"], row["avg_wait"]),
+                        textcoords="offset points", xytext=(6, 6), fontsize=9, alpha=0.7)
+    ax.set_xlabel("Fleet cost per unit of work delivered (lower = cheaper)", fontsize=12)
+    ax.set_ylabel("Average Wait Time (time units)", fontsize=12)
+    ax.set_title("Cost vs Wait: higher load is cheaper but slower", fontsize=14,
+                 fontweight="bold")
+    ax.legend(framealpha=0.9)
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    fig_path = os.path.join(outdir, "cost_tradeoff.png")
+    fig.savefig(fig_path, dpi=160, bbox_inches="tight")
+    plt.close(fig)
+    console.print(f"  [green]Wrote[/green] {fig_path}")
 
 
 # ---------------------------------------------------------------------------
@@ -178,7 +219,8 @@ def parse_config(argv: Optional[List[str]] = None) -> ExperimentConfig:
     ap.add_argument("--config", default=None,
                     help="Path to a YAML experiment config. Other flags are ignored when set.")
     ap.add_argument("--outdir",        default="experiments/out")
-    ap.add_argument("--total_gpus",    type=int,   default=16)
+    ap.add_argument("--total_gpus",    type=int,   default=None,
+                    help="GPUs on a single node (default 16; use a config for nodes)")
     ap.add_argument("--n_jobs",        type=int,   default=800)
     ap.add_argument("--seeds",         type=int,   nargs="+", default=[1, 2, 3])
     points = ap.add_mutually_exclusive_group()
@@ -218,11 +260,13 @@ def main(argv: Optional[List[str]] = None) -> pd.DataFrame:
     print_banner()
 
     workloads = cfg.build_workloads()
+    cluster = cfg.build_cluster()
+    capacity = cluster.effective_gpus
     total_runs = len(cfg.schedulers) * len(workloads)
     rows: List[dict] = []
 
     console.print(
-        f"\n[dim]Cluster:[/dim] [bold]{cfg.total_gpus}[/bold] GPUs  "
+        f"\n[dim]Cluster:[/dim] [bold]{cluster.describe()}[/bold]  "
         f"[dim]Jobs/run:[/dim] [bold]{cfg.n_jobs}[/bold]  "
         f"[dim]Total runs:[/dim] [bold]{total_runs}[/bold]\n"
     )
@@ -241,13 +285,14 @@ def main(argv: Optional[List[str]] = None) -> pd.DataFrame:
                     task,
                     description=(
                         f"[cyan]{SCHEDULER_LABELS[sch]:14s}[/cyan]"
-                        f" load=[yellow]{wl.offered_load(cfg.total_gpus):.2f}[/yellow]"
+                        f" load=[yellow]{wl.offered_load(capacity):.2f}[/yellow]"
                         f" seed=[dim]{wl.seed}[/dim]"
                     ),
                 )
                 params = cfg.scheduler_params.get(sch)
                 rows.append(run_one(
                     sch, cfg.total_gpus, wl, scheduler_params=params, engine_params=cfg.engine,
+                    cluster=cfg.cluster,
                 ).summary)
                 progress.advance(task)
 

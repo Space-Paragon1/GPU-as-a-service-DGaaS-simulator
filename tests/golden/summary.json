@@ -2,6 +2,8 @@
   "backfill": {
     "avg_slowdown": 1.8532633580212683,
     "avg_wait": 4.779941649785105,
+    "billed_cost": 6743.475410688495,
+    "cost_per_work": 1.266535790738634,
     "fair_share_gap": 0.19789743572207644,
     "jain_slowdown": 0.9965201321781746,
     "jobs_finished": 400,
@@ -17,6 +19,8 @@
   "edf": {
     "avg_slowdown": 1.6067356550627687,
     "avg_wait": 3.3317664045503523,
+    "billed_cost": 6743.475410688502,
+    "cost_per_work": 1.2623051539008663,
     "fair_share_gap": 0.1722162724509185,
     "jain_slowdown": 0.9991109755237227,
     "jobs_finished": 400,
@@ -32,6 +36,8 @@
   "edf-preempt": {
     "avg_slowdown": 1.609134547299319,
     "avg_wait": 2.52611185524588,
+    "billed_cost": 6743.475410688506,
+    "cost_per_work": 1.2633140938586416,
     "fair_share_gap": 0.1865462914574743,
     "jain_slowdown": 0.9920823380832041,
     "jobs_finished": 400,
@@ -47,6 +53,8 @@
   "fair": {
     "avg_slowdown": 1.5624904627119196,
     "avg_wait": 3.1256360405240917,
+    "billed_cost": 6743.475410688502,
+    "cost_per_work": 1.2656523333618177,
     "fair_share_gap": 0.1215779885602067,
     "jain_slowdown": 0.9824509419808514,
     "jobs_finished": 400,
@@ -62,6 +70,8 @@
   "fifo": {
     "avg_slowdown": 2.1956949307773197,
     "avg_wait": 6.3393019386240965,
+    "billed_cost": 6743.4754106885,
+    "cost_per_work": 1.266535790738634,
     "fair_share_gap": 0.2132558440942377,
     "jain_slowdown": 0.9953113520696105,
     "jobs_finished": 400,
@@ -77,6 +87,8 @@
   "priority": {
     "avg_slowdown": 1.5700408629503861,
     "avg_wait": 3.1175662741018977,
+    "billed_cost": 6743.4754106885,
+    "cost_per_work": 1.2599778687486427,
     "fair_share_gap": 0.19603948158141377,
     "jain_slowdown": 0.9954907828634473,
     "jobs_finished": 400,
@@ -92,6 +104,8 @@
   "priority-preempt": {
     "avg_slowdown": 1.5999684239305396,
     "avg_wait": 1.7051210085885282,
+    "billed_cost": 6743.475410688501,
+    "cost_per_work": 1.2613731824918237,
     "fair_share_gap": 0.1955249708273446,
     "jain_slowdown": 0.998912270890106,
     "jobs_finished": 400,
@@ -107,6 +121,8 @@
   "rr": {
     "avg_slowdown": 2.0640170010367367,
     "avg_wait": 5.339112558579395,
+    "billed_cost": 6743.475410688498,
+    "cost_per_work": 1.2599637393846845,
     "fair_share_gap": 0.184224878091994,
     "jain_slowdown": 0.9707144140020055,
     "jobs_finished": 400,
@@ -122,6 +138,8 @@
   "sjf": {
     "avg_slowdown": 1.2397994478742025,
     "avg_wait": 1.9694542239953348,
+    "billed_cost": 6743.475410688497,
+    "cost_per_work": 1.2599778687486431,
     "fair_share_gap": 0.18115215737178905,
     "jain_slowdown": 0.9964248140866926,
     "jobs_finished": 400,
