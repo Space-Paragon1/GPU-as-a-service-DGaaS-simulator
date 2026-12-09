@@ -46,6 +46,12 @@ COLORS = {
 }
 
 
+ARRIVAL_LABELS = {
+    "poisson": "Steady (Poisson)",
+    "diurnal": "Daily cycle (diurnal)",
+    "bursty": "Bursty",
+}
+
 NO_TIER = "none"
 
 
@@ -97,12 +103,13 @@ def run_simulation(
     seed: int,
     tiers: tuple = (),
     quota: int = 0,
+    arrival_pattern: str = "poisson",
 ) -> dict:
     spec = cluster_spec(nodes, gpus_per_node, placement, gpu_type, quota, n_tenants)
     tenant_tiers = {f"tenant_{i}": t for i, t in enumerate(tiers) if t != NO_TIER} or None
     workload = WorkloadConfig(n_jobs=n_jobs, n_tenants=n_tenants, seed=seed,
                               gpu_req_choices=gpu_choices(gpus_per_node),
-                              tenant_tiers=tenant_tiers)
+                              tenant_tiers=tenant_tiers, arrival_pattern=arrival_pattern)
     capacity = build_cluster(spec=spec).effective_gpus
     result = run_one(scheduler, workload=workload.with_load(load, capacity), cluster=spec)
     m = result.metrics
@@ -202,6 +209,11 @@ with st.sidebar:
     st.caption(f"= {rate:.3f} jobs per time unit")
     if load > 1.0:
         st.warning("Load above 1.0: the cluster can't keep up and the queue keeps growing.")
+    arrival_pattern = st.selectbox(
+        "Arrival pattern", list(ARRIVAL_LABELS), format_func=ARRIVAL_LABELS.get,
+        help="All patterns have the same average arrival rate, so the same load. "
+             "Bursty and diurnal arrivals build queues that a steady stream doesn't.",
+    )
     n_tenants = st.slider("Number of Tenants", 1, 8, 3)
     seed = st.number_input("Random Seed", min_value=0, max_value=9999, value=42)
 
@@ -243,7 +255,7 @@ with st.sidebar:
         st.session_state["run_params"] = dict(
             schedulers=list(selected), nodes=nodes, gpus_per_node=gpus_per_node,
             placement=placement, gpu_type=gpu_type, n_jobs=n_jobs, load=load,
-            n_tenants=n_tenants, tiers=tiers, quota=quota,
+            n_tenants=n_tenants, tiers=tiers, quota=quota, arrival_pattern=arrival_pattern,
             seed=int(seed),
         )
 
@@ -286,7 +298,7 @@ for i, key in enumerate(params["schedulers"]):
     results.append(run_simulation(
         key, params["nodes"], params["gpus_per_node"], params["placement"],
         params["gpu_type"], params["n_jobs"], params["load"], params["n_tenants"], params["seed"],
-        params["tiers"], params["quota"],
+        params["tiers"], params["quota"], params["arrival_pattern"],
     ))
 prog.empty()
 
@@ -294,7 +306,8 @@ st.caption(
     f"{params['nodes']} nodes × {params['gpus_per_node']} "
     f"{'GPUs' if params['gpu_type'] == 'gpu' else params['gpu_type'] + ' GPUs'} · "
     f"{params['placement'].replace('_', ' ')} · {params['n_jobs']} jobs · "
-    f"load ρ = {params['load']:.2f} · {params['n_tenants']} tenants · seed {params['seed']}"
+    f"load ρ = {params['load']:.2f} ({params['arrival_pattern']} arrivals) · "
+    f"{params['n_tenants']} tenants · seed {params['seed']}"
 )
 
 color_map = {r["label"]: COLORS.get(r["label"], "#888888") for r in results}

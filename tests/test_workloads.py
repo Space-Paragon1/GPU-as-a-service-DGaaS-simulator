@@ -173,3 +173,77 @@ def test_gpu_type_choices_are_sampled_and_leave_other_draws_unchanged():
 def test_empty_gpu_type_choices_raise():
     with pytest.raises(ValueError, match="gpu_type_choices"):
         WorkloadConfig(gpu_type_choices=[])
+
+
+# -------------------------------------------------------------------------
+# Arrival patterns
+# -------------------------------------------------------------------------
+
+def _arrivals(pattern, n=4000, seed=11, **kw):
+    import numpy as np
+
+    jobs = generate_synthetic(
+        WorkloadConfig(n_jobs=n, arrival_rate=0.5, seed=seed, arrival_pattern=pattern, **kw)
+    )
+    return np.array([j.arrival_time for j in jobs]), jobs
+
+
+def _dispersion(t, window=20.0):
+    import numpy as np
+
+    counts = np.histogram(t, bins=np.arange(0.0, t[-1], window))[0]
+    return counts.var() / counts.mean()
+
+
+@pytest.mark.parametrize("pattern", ["diurnal", "bursty"])
+def test_patterns_keep_the_mean_rate_and_order(pattern):
+    import numpy as np
+
+    rates = [len(t) / t[-1] for t, _ in (_arrivals(pattern, seed=s) for s in range(8))]
+    assert np.mean(rates) == pytest.approx(0.5, rel=0.05)
+    t, jobs = _arrivals(pattern)
+    assert len(jobs) == 4000 and np.all(np.diff(t) >= 0) and t[0] > 0
+
+
+def test_patterns_are_burstier_than_poisson():
+    poisson = _dispersion(_arrivals("poisson")[0])
+    assert poisson == pytest.approx(1.0, abs=0.25)
+    assert _dispersion(_arrivals("diurnal")[0]) > 1.8
+    assert _dispersion(_arrivals("bursty")[0]) > 3.0
+
+
+def test_diurnal_arrivals_follow_the_cycle():
+    import numpy as np
+
+    t, _ = _arrivals("diurnal", n=6000, diurnal_period=100.0, diurnal_amplitude=0.8)
+    phase = (t % 100.0) / 100.0
+    busy = np.sum(phase < 0.5)  # sin > 0 in the first half of each period
+    assert busy / len(t) == pytest.approx(0.5 + 0.8 / np.pi, abs=0.03)
+
+
+def test_zero_amplitude_diurnal_is_poisson_like():
+    assert _dispersion(_arrivals("diurnal", diurnal_amplitude=0.0)[0]) == pytest.approx(
+        1.0, abs=0.25
+    )
+
+
+def test_patterns_leave_other_job_attributes_unchanged():
+    _, plain = _arrivals("poisson", n=300)
+    for pattern in ("diurnal", "bursty"):
+        _, other = _arrivals(pattern, n=300)
+        for a, b in zip(plain, other):
+            assert (a.duration, a.gpus_required, a.tenant_id, a.priority) == \
+                   (b.duration, b.gpus_required, b.tenant_id, b.priority)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"arrival_pattern": "weekly"},
+    {"diurnal_period": 0.0},
+    {"diurnal_amplitude": 1.5},
+    {"burst_factor": 0.5},
+    {"burst_fraction": 1.0},
+    {"burst_mean_length": 0.0},
+])
+def test_bad_arrival_settings_raise(kwargs):
+    with pytest.raises(ValueError):
+        WorkloadConfig(**kwargs)

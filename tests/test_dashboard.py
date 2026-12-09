@@ -59,12 +59,14 @@ def test_dashboard_cluster_controls():
     sliders["Nodes"].set_value(3).run()
     next(s for s in at.select_slider if s.label == "GPUs per node").set_value(2).run()
     next(s for s in at.selectbox if s.label == "Placement policy").select("worst_fit").run()
+    next(s for s in at.selectbox if s.label == "Arrival pattern").select("bursty").run()
     at.button[0].click().run()
     assert not at.exception, at.exception
     next(s for s in at.selectbox if s.label == "GPU type").select("H100").run()
     at.button[0].click().run()
     assert not at.exception, at.exception
     assert any("3 nodes × 2 H100 GPUs" in c.value for c in at.caption)
+    assert any("bursty arrivals" in c.value for c in at.caption)
     at.radio[0].set_value("Node").run()
     assert not at.exception, at.exception
 

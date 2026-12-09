@@ -8,11 +8,29 @@ import numpy as np
 from gdaas_sim.service import SERVICE_TIERS, apply_tier
 from gdaas_sim.sim.engine import Job
 
+ARRIVAL_PATTERNS = ("poisson", "diurnal", "bursty")
+
 
 @dataclass
 class WorkloadConfig:
     n_jobs: int = 800
-    arrival_rate: float = 0.5  # jobs per time unit (Poisson arrivals)
+    arrival_rate: float = 0.5  # mean jobs per time unit
+
+    # How arrivals are spread over time. Every pattern has the same long-run
+    # mean rate (arrival_rate), so the offered load is the same.
+    #   poisson: constant rate.
+    #   diurnal: rate x (1 + diurnal_amplitude * sin(2 pi t / diurnal_period)),
+    #            a daily cycle of busy and quiet hours.
+    #   bursty:  alternates between bursts at burst_factor times the quiet rate
+    #            (burst_fraction of the time, bursts burst_mean_length long on
+    #            average) and quiet periods, as when a team submits a sweep.
+    arrival_pattern: str = "poisson"
+    diurnal_period: float = 240.0
+    diurnal_amplitude: float = 0.6
+    burst_factor: float = 5.0
+    burst_fraction: float = 0.2
+    burst_mean_length: float = 30.0
+
     duration_mean: float = 10.0  # mean of the lognormal job duration
     duration_sigma: float = 0.8  # sigma of the underlying normal (controls spread)
     gpu_req_choices: tuple = (1, 1, 1, 2, 2, 4)
@@ -50,6 +68,20 @@ class WorkloadConfig:
     seed: int = 7
 
     def __post_init__(self) -> None:
+        if self.arrival_pattern not in ARRIVAL_PATTERNS:
+            raise ValueError(
+                f"arrival_pattern must be one of {ARRIVAL_PATTERNS}, got {self.arrival_pattern!r}"
+            )
+        if self.diurnal_period <= 0:
+            raise ValueError(f"diurnal_period must be > 0, got {self.diurnal_period}")
+        if not 0 <= self.diurnal_amplitude <= 1:
+            raise ValueError(f"diurnal_amplitude must be in [0, 1], got {self.diurnal_amplitude}")
+        if self.burst_factor < 1:
+            raise ValueError(f"burst_factor must be >= 1, got {self.burst_factor}")
+        if not 0 < self.burst_fraction < 1:
+            raise ValueError(f"burst_fraction must be in (0, 1), got {self.burst_fraction}")
+        if self.burst_mean_length <= 0:
+            raise ValueError(f"burst_mean_length must be > 0, got {self.burst_mean_length}")
         if self.tenant_mix is not None:
             self.tenant_mix = tuple(self.tenant_mix)
             if len(self.tenant_mix) != self.n_tenants:
@@ -118,6 +150,10 @@ def generate_synthetic(cfg: WorkloadConfig) -> List[Job]:
 
     inter_arrivals = rng.exponential(1.0 / cfg.arrival_rate, size=cfg.n_jobs)
     arrivals = np.cumsum(inter_arrivals)
+    if cfg.arrival_pattern != "poisson":
+        # Drawn from a separate stream, so every other job attribute matches the
+        # Poisson workload with the same seed
+        arrivals = _pattern_arrivals(cfg, np.random.default_rng([cfg.seed, 1]))
 
     # A lognormal with underlying N(mu, sigma) has mean exp(mu + sigma^2 / 2),
     # so solve for mu to make duration_mean the actual mean.
@@ -177,3 +213,44 @@ def generate_synthetic(cfg: WorkloadConfig) -> List[Job]:
         jobs.append(job)
 
     return jobs
+
+
+def _pattern_arrivals(cfg: WorkloadConfig, rng: np.random.Generator) -> np.ndarray:
+    """Arrival times for the diurnal and bursty patterns (n_jobs of them, sorted)."""
+    n, rate = cfg.n_jobs, cfg.arrival_rate
+    out: List[float] = []
+
+    if cfg.arrival_pattern == "diurnal":
+        # Thinning: candidates at the peak rate, each kept with probability
+        # rate(t) / peak_rate
+        peak = rate * (1 + cfg.diurnal_amplitude)
+        t = 0.0
+        while len(out) < n:
+            gaps = rng.exponential(1.0 / peak, size=2 * (n - len(out)) + 16)
+            times = t + np.cumsum(gaps)
+            a = cfg.diurnal_amplitude
+            keep_p = (1 + a * np.sin(2 * np.pi * times / cfg.diurnal_period)) / (1 + a)
+            out.extend(times[rng.random(times.size) < keep_p].tolist())
+            t = float(times[-1])
+        return np.asarray(out[:n])
+
+    # bursty: a two-state Markov-modulated Poisson process. With quiet rate q,
+    # burst rate b*q and a fraction f of time in bursts, the mean rate is
+    # q * (f*b + 1 - f); solve for q so it equals arrival_rate.
+    f, b = cfg.burst_fraction, cfg.burst_factor
+    quiet_rate = rate / (f * b + 1 - f)
+    mean_len = {True: cfg.burst_mean_length, False: cfg.burst_mean_length * (1 - f) / f}
+    # Start in the stationary distribution, so the first period isn't biased
+    in_burst = bool(rng.random() < f)
+    t = 0.0
+    while len(out) < n:
+        end = t + rng.exponential(mean_len[in_burst])
+        r = quiet_rate * (b if in_burst else 1.0)
+        while len(out) < n:
+            t += rng.exponential(1.0 / r)
+            if t >= end:
+                break
+            out.append(t)
+        t = end
+        in_burst = not in_burst
+    return np.asarray(out)
