@@ -158,6 +158,16 @@ class GPUCluster:
             out[n.gpu_type] = out.get(n.gpu_type, 0) + n.gpus
         return out
 
+    def describe(self) -> str:
+        """Short summary, e.g. '16 GPUs on 2 nodes (H100: 8, A100: 8)'."""
+        text = f"{self.total_gpus} GPUs"
+        if len(self.nodes) > 1:
+            text += f" on {len(self.nodes)} nodes"
+        by_type = self.gpus_by_type()
+        if list(by_type) != [DEFAULT_GPU_TYPE]:
+            text += " (" + ", ".join(f"{t}: {n}" for t, n in by_type.items()) + ")"
+        return text
+
     def node(self, node_id: str) -> Node:
         return self._by_id[node_id]
 
@@ -249,3 +259,52 @@ class GPUCluster:
 
     def running_job_ids(self) -> Iterable[str]:
         return self._placed.keys()
+
+
+CLUSTER_SPEC_KEYS = ("nodes", "placement", "gpu_types")
+
+
+def build_cluster(
+    total_gpus: Optional[int] = None, spec: Optional[Dict[str, Any]] = None
+) -> GPUCluster:
+    """
+    Build a GPUCluster from a config mapping, as used in YAML configs and run_one:
+
+    .. code-block:: yaml
+
+        nodes:                       # node groups; omit for one node of total_gpus
+          - {type: H100, nodes: 2, gpus_per_node: 8}
+          - {type: L4, nodes: 4, gpus_per_node: 4}
+        placement: best_fit          # or first_fit, worst_fit
+        gpu_types:                   # add GPU types or override speed/price
+          H100: {speed: 2.0, price: 1.8}
+
+    ``total_gpus`` is required when ``nodes`` is absent, and must match the
+    node total when both are given.
+    """
+    spec = dict(spec or {})
+    unknown = sorted(set(spec) - set(CLUSTER_SPEC_KEYS))
+    if unknown:
+        raise ValueError(
+            f"Unknown cluster setting(s) {unknown}. Valid options: {list(CLUSTER_SPEC_KEYS)}"
+        )
+    types: Dict[str, GPUType] = {}
+    for name, attrs in (spec.get("gpu_types") or {}).items():
+        if not isinstance(attrs, dict) or set(attrs) - {"speed", "price"}:
+            raise ValueError(f"gpu_types.{name} must be a mapping of speed and/or price")
+        base = GPU_TYPES.get(name, GPUType(name))
+        types[name] = GPUType(name, float(attrs.get("speed", base.speed)),
+                              float(attrs.get("price", base.price)))
+    kwargs: Dict[str, Any] = {"placement": spec.get("placement", "best_fit"), "gpu_types": types}
+
+    if spec.get("nodes"):
+        cluster = GPUCluster.from_spec(spec["nodes"], **kwargs)
+        if total_gpus is not None and total_gpus != cluster.total_gpus:
+            raise ValueError(
+                f"total_gpus={total_gpus} doesn't match the {cluster.total_gpus} GPUs "
+                f"in the cluster's nodes; set one or the other"
+            )
+        return cluster
+    if total_gpus is None:
+        raise ValueError("Give total_gpus or cluster nodes")
+    return GPUCluster(total_gpus=total_gpus, **kwargs)

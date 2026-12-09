@@ -37,7 +37,8 @@ def test_results_survive_rerun_from_other_widgets():
     """Regression: changing the Gantt selector used to clear the results."""
     at = _app()
     at.button[0].click().run()
-    at.selectbox[0].select("SJF").run()
+    gantt = next(s for s in at.selectbox if s.label.startswith("Select scheduler"))
+    gantt.select("SJF").run()
     assert not at.exception, at.exception
     assert len(at.metric) == 15
 
@@ -49,3 +50,17 @@ def test_dashboard_runs_preemptive_scheduler():
     at.button[0].click().run()
     assert not at.exception, at.exception
     assert len(at.metric) == 20  # 4 schedulers x 5 cards
+
+
+def test_dashboard_cluster_controls():
+    """Three 2-GPU nodes with worst-fit placement; Gantt rows by node."""
+    at = _app()
+    sliders = {s.label: s for s in at.slider}
+    sliders["Nodes"].set_value(3).run()
+    next(s for s in at.select_slider if s.label == "GPUs per node").set_value(2).run()
+    next(s for s in at.selectbox if s.label == "Placement policy").select("worst_fit").run()
+    at.button[0].click().run()
+    assert not at.exception, at.exception
+    assert any("3 nodes × 2 GPUs" in c.value for c in at.caption)
+    at.radio[0].set_value("Node").run()
+    assert not at.exception, at.exception

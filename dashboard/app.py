@@ -25,6 +25,7 @@ st.set_page_config(
 
 import plotly.express as px
 
+from gdaas_sim.cluster.cluster import build_cluster
 from gdaas_sim.runner import SCHEDULER_LABELS, SCHEDULERS, run_one
 from gdaas_sim.workloads.synthetic import WorkloadConfig
 
@@ -44,20 +45,42 @@ COLORS = {
 }
 
 
+PLACEMENT_LABELS = {
+    "best_fit": "Best fit (pack nodes)",
+    "first_fit": "First fit",
+    "worst_fit": "Worst fit (spread load)",
+}
+
+
+def cluster_spec(nodes: int, gpus_per_node: int, placement: str) -> dict:
+    return {"nodes": [{"nodes": nodes, "gpus_per_node": gpus_per_node}],
+            "placement": placement}
+
+
+def gpu_choices(gpus_per_node: int) -> tuple:
+    """The default job-size mix, without sizes wider than a node."""
+    return tuple(g for g in WorkloadConfig().gpu_req_choices if g <= gpus_per_node)
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Simulation runner (cached so re-renders don't re-run the sim)
 # ──────────────────────────────────────────────────────────────────────────────
 @st.cache_data(show_spinner=False)
 def run_simulation(
     scheduler: str,
-    total_gpus: int,
+    nodes: int,
+    gpus_per_node: int,
+    placement: str,
     n_jobs: int,
     load: float,
     n_tenants: int,
     seed: int,
 ) -> dict:
-    workload = WorkloadConfig(n_jobs=n_jobs, n_tenants=n_tenants, seed=seed)
-    result = run_one(scheduler, total_gpus, workload.with_load(load, total_gpus))
+    spec = cluster_spec(nodes, gpus_per_node, placement)
+    workload = WorkloadConfig(n_jobs=n_jobs, n_tenants=n_tenants, seed=seed,
+                              gpu_req_choices=gpu_choices(gpus_per_node))
+    capacity = build_cluster(spec=spec).effective_gpus
+    result = run_one(scheduler, workload=workload.with_load(load, capacity), cluster=spec)
     m = result.metrics
 
     job_records = [
@@ -71,6 +94,7 @@ def run_simulation(
             "duration":  round(j.duration, 3),
             "gpus":      j.gpus_required,
             "priority":  j.priority,
+            "node":      j.node_id,
             "preemptions": j.preemptions,
         }
         for j in result.jobs
@@ -105,7 +129,15 @@ with st.sidebar:
     st.divider()
 
     st.subheader("Cluster")
-    total_gpus = st.slider("Total GPUs", min_value=4, max_value=64, value=16, step=4)
+    nodes = st.slider("Nodes", min_value=1, max_value=16, value=2)
+    gpus_per_node = st.select_slider("GPUs per node", options=[2, 4, 8, 16], value=8)
+    total_gpus = nodes * gpus_per_node
+    placement = st.selectbox(
+        "Placement policy", list(PLACEMENT_LABELS), format_func=PLACEMENT_LABELS.get,
+        help="Which node a job goes to when several have room. A job's GPUs must "
+             "all be on one node, so packing nodes leaves room for wide jobs.",
+    )
+    st.caption(f"= {total_gpus} GPUs. Each job runs on a single node.")
 
     st.subheader("Workload")
     n_jobs = st.slider("Number of Jobs", 50, 1000, 300, step=50)
@@ -115,7 +147,9 @@ with st.sidebar:
              "Schedulers only differ once the cluster is busy (roughly ρ ≥ 0.7). "
              "Above 1.0 the queue grows without bound.",
     )
-    rate = WorkloadConfig().with_load(load, total_gpus).arrival_rate
+    rate = WorkloadConfig(gpu_req_choices=gpu_choices(gpus_per_node)).with_load(
+        load, total_gpus
+    ).arrival_rate
     st.caption(f"= {rate:.3f} jobs per time unit")
     if load > 1.0:
         st.warning("Load above 1.0: the cluster can't keep up and the queue keeps growing.")
@@ -134,8 +168,9 @@ with st.sidebar:
         # Remember what was run, so the results stay on screen when another
         # widget (e.g. the Gantt selector) triggers a rerun
         st.session_state["run_params"] = dict(
-            schedulers=list(selected), total_gpus=total_gpus, n_jobs=n_jobs,
-            load=load, n_tenants=n_tenants, seed=int(seed),
+            schedulers=list(selected), nodes=nodes, gpus_per_node=gpus_per_node,
+            placement=placement, n_jobs=n_jobs, load=load, n_tenants=n_tenants,
+            seed=int(seed),
         )
 
     st.caption(
@@ -148,7 +183,7 @@ with st.sidebar:
 # ──────────────────────────────────────────────────────────────────────────────
 st.title("GDaaS Simulator — GPU Scheduling Research Dashboard")
 st.markdown(
-    "Compare **7 GPU scheduling algorithms** across utilization, wait time, slowdown, "
+    f"Compare **{len(SCHEDULERS)} GPU schedulers** across utilization, wait time, slowdown, "
     "SLA compliance, and multi-tenant fairness using a "
     "discrete-event simulation engine built from scratch."
 )
@@ -175,13 +210,14 @@ for i, key in enumerate(params["schedulers"]):
         (i + 1) / len(params["schedulers"]), text=f"Running {SCHEDULER_LABELS[key]}..."
     )
     results.append(run_simulation(
-        key, params["total_gpus"], params["n_jobs"], params["load"],
-        params["n_tenants"], params["seed"],
+        key, params["nodes"], params["gpus_per_node"], params["placement"],
+        params["n_jobs"], params["load"], params["n_tenants"], params["seed"],
     ))
 prog.empty()
 
 st.caption(
-    f"{params['total_gpus']} GPUs · {params['n_jobs']} jobs · "
+    f"{params['nodes']} nodes × {params['gpus_per_node']} GPUs · "
+    f"{params['placement'].replace('_', ' ')} · {params['n_jobs']} jobs · "
     f"load ρ = {params['load']:.2f} · {params['n_tenants']} tenants · seed {params['seed']}"
 )
 
@@ -289,6 +325,8 @@ with tab_gantt:
         gantt_r = results[0]
 
     max_jobs = st.slider("Max jobs to display", 20, 200, 80, step=10)
+    rows_by = st.radio("Rows", ["Tenant", "Node"], horizontal=True)
+    row_col = "tenant_id" if rows_by == "Tenant" else "node"
     df_gantt = gantt_r["job_df"].head(max_jobs).copy()
 
     if df_gantt.empty:
@@ -303,10 +341,11 @@ with tab_gantt:
             df_gantt,
             x_start="Start",
             x_end="Finish",
-            y="tenant_id",
+            y=row_col,
             color="tenant_id",
             hover_data={
                 "job_id": True,
+                "node": True,
                 "wait": True,
                 "duration": True,
                 "gpus": True,
@@ -316,15 +355,15 @@ with tab_gantt:
             },
             title=f"Job Execution Timeline — {gantt_r['label']} "
                   f"(first {len(df_gantt)} jobs)",
-            labels={"tenant_id": "Tenant"},
+            labels={"tenant_id": "Tenant", "node": "Node"},
         )
         fig.update_yaxes(categoryorder="category ascending")
         fig.update_layout(height=400)
         st.plotly_chart(fig, width="stretch")
 
         st.caption(
-            "Each bar = one job.  Bars are coloured by tenant.  "
-            "Hover for wait time, duration, GPU count, and priority."
+            "Each bar = one job (its first start to its finish).  Bars are coloured "
+            "by tenant.  Hover for wait time, duration, GPU count, node and priority."
         )
 
 

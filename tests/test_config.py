@@ -83,7 +83,7 @@ def test_sweep_fields_cannot_be_set_in_workload():
 
 
 def test_gpu_request_larger_than_cluster_raises():
-    with pytest.raises(ValueError, match="larger than total_gpus"):
+    with pytest.raises(ValueError, match="no node has 8 GPUs"):
         ExperimentConfig(total_gpus=4, workload={"gpu_req_choices": [1, 8]})
 
 
@@ -131,3 +131,80 @@ def test_bad_engine_settings_raise(engine):
 def test_default_schedulers_are_all_registered():
     from gdaas_sim.runner import SCHEDULERS
     assert ExperimentConfig().schedulers == list(SCHEDULERS)
+
+
+# -------------------------------------------------------------------------
+# Cluster section
+# -------------------------------------------------------------------------
+
+_NODES = [{"type": "H100", "nodes": 1, "gpus_per_node": 4},
+          {"type": "L4", "nodes": 2, "gpus_per_node": 2}]
+
+
+def test_cluster_nodes_set_total_gpus():
+    cfg = ExperimentConfig(cluster={"nodes": _NODES, "placement": "worst_fit"},
+                           workload={"gpu_req_choices": [1, 2]})
+    assert cfg.total_gpus == 8
+    cluster = cfg.build_cluster()
+    assert cluster.placement == "worst_fit" and len(cluster.nodes) == 3
+    assert cfg.build_cluster() is not cluster  # fresh per run
+
+
+def test_cluster_total_gpus_mismatch_raises():
+    with pytest.raises(ValueError, match="doesn't match"):
+        ExperimentConfig(total_gpus=16, cluster={"nodes": _NODES})
+
+
+@pytest.mark.parametrize("cluster, match", [
+    ({"node": []}, "Unknown cluster setting"),
+    ({"placement": "random"}, "placement"),
+    ({"nodes": [{"type": "TPU", "gpus_per_node": 4}]}, "Unknown GPU type"),
+    ({"gpu_types": {"H100": {"speed": 2, "watts": 700}}}, "speed and/or price"),
+    ({"gpu_types": {"H100": {"speed": 0}}}, "speed must be > 0"),
+    ([], "cluster must be a mapping"),
+])
+def test_bad_cluster_section_raises(cluster, match):
+    with pytest.raises(ValueError, match=match):
+        ExperimentConfig(cluster=cluster)
+
+
+def test_gpu_request_wider_than_any_node_raises():
+    with pytest.raises(ValueError, match="no node has 4 GPUs"):
+        ExperimentConfig(cluster={"nodes": [{"nodes": 4, "gpus_per_node": 2}]})
+
+
+def test_gpu_type_choices_checked_against_cluster():
+    with pytest.raises(ValueError, match="doesn't have"):
+        ExperimentConfig(cluster={"nodes": _NODES},
+                         workload={"gpu_req_choices": [1], "gpu_type_choices": [["A100"]]})
+    with pytest.raises(ValueError, match="no node has 4 GPUs of type L4"):
+        ExperimentConfig(cluster={"nodes": _NODES},
+                         workload={"gpu_req_choices": [1, 4], "gpu_type_choices": [[], ["L4"]]})
+    cfg = ExperimentConfig(cluster={"nodes": _NODES},
+                           workload={"gpu_req_choices": [1, 2], "gpu_type_choices": [[], ["L4"]]})
+    assert cfg.base_workload().gpu_type_choices == ((), ("L4",))
+
+
+def test_loads_use_effective_capacity():
+    """Faster GPUs serve more work, so the same load needs more arrivals."""
+    slow = ExperimentConfig(total_gpus=8, loads=[0.8], seeds=[1])
+    fast = ExperimentConfig(cluster={"nodes": [{"type": "H100", "gpus_per_node": 8}]},
+                            loads=[0.8], seeds=[1])
+    rate_slow = slow.build_workloads()[0].arrival_rate
+    rate_fast = fast.build_workloads()[0].arrival_rate
+    assert rate_fast == pytest.approx(2.0 * rate_slow)
+
+
+def test_custom_gpu_type_in_yaml(tmp_path):
+    path = _write(tmp_path, """
+cluster:
+  nodes:
+    - {type: X9, nodes: 2, gpus_per_node: 4}
+  gpu_types:
+    X9: {speed: 3.0, price: 4.0}
+workload:
+  gpu_req_choices: [1, 2, 4]
+""")
+    cluster = ExperimentConfig.from_yaml(path).build_cluster()
+    assert cluster.total_gpus == 8 and cluster.speed("x9-0") == 3.0
+    assert cluster.describe() == "8 GPUs on 2 nodes (X9: 8)"

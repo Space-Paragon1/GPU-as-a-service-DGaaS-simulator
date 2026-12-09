@@ -13,7 +13,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import numpy as np
 
-from gdaas_sim.cluster.cluster import GPUCluster
+from gdaas_sim.cluster.cluster import build_cluster
 from gdaas_sim.metrics.collector import MetricsCollector
 from gdaas_sim.scheduler.backfill import EASYBackfillScheduler
 from gdaas_sim.scheduler.base import SchedulerBase
@@ -127,31 +127,38 @@ def summarize(metrics: MetricsCollector, total_gpus: int, sim_end: float) -> Dic
 
 def run_one(
     scheduler: str,
-    total_gpus: int,
-    workload: WorkloadConfig,
+    total_gpus: Optional[int] = None,
+    workload: Optional[WorkloadConfig] = None,
     end_time: Optional[float] = None,
     scheduler_params: Optional[Dict[str, Any]] = None,
     engine_params: Optional[Dict[str, Any]] = None,
+    cluster: Optional[Dict[str, Any]] = None,
 ) -> RunResult:
     """
     Generate the workload, simulate it under ``scheduler`` and summarize the run.
 
+    The cluster is ``total_gpus`` GPUs on one node, or described by ``cluster``
+    (node groups, GPU types, placement; see ``gdaas_sim.cluster.build_cluster``).
     ``scheduler_params`` are passed to the scheduler's constructor and
     ``engine_params`` to SimEngine's (``restart_overhead``, ``preemption_mode``).
     """
+    if workload is None:
+        raise ValueError("run_one needs a workload")
+    gpu_cluster = build_cluster(total_gpus, cluster)
+    total_gpus = gpu_cluster.total_gpus
     sched = make_scheduler(scheduler, **(scheduler_params or {}))
     jobs = generate_synthetic(workload)
-    cluster = GPUCluster(total_gpus=total_gpus)
     # Fair-share entitlements use the scheduler's tenant weights, if it has any
     metrics = MetricsCollector(tenant_weights=getattr(sched, "weights", None) or None)
     engine = SimEngine(**(engine_params or {}))
-    engine.run(jobs=jobs, cluster=cluster, scheduler=sched, metrics=metrics, end_time=end_time)
+    engine.run(jobs=jobs, cluster=gpu_cluster, scheduler=sched, metrics=metrics,
+               end_time=end_time)
 
     summary: Dict[str, Any] = {
         "scheduler":       scheduler,
         "scheduler_label": SCHEDULER_LABELS[scheduler],
         "seed":            workload.seed,
-        "load":            workload.offered_load(total_gpus),
+        "load":            workload.offered_load(gpu_cluster.effective_gpus),
         "arrival_rate":    workload.arrival_rate,
         "total_gpus":      total_gpus,
         "n_jobs":          workload.n_jobs,

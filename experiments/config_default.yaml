@@ -1,6 +1,8 @@
 # GDaaS Simulator — Default Experiment Configuration
 # Run with: python experiments/run_experiment.py --config experiments/config_default.yaml
 
+# One 16-GPU node. For several nodes and GPU types, remove total_gpus and
+# use the cluster section below instead.
 total_gpus: 16
 n_jobs: 800
 
@@ -42,5 +44,16 @@ workload:
 engine:
   restart_overhead: 0.5
   preemption_mode: checkpoint
+
+# Optional cluster layout. A job's GPUs must all be on one node; jobs list the
+# GPU types they accept via workload.gpu_type_choices. Durations are on a
+# speed-1.0 GPU; H100 runs 2x faster, L4 0.35x (see gdaas_sim/cluster/cluster.py).
+# cluster:
+#   nodes:
+#     - {type: H100, nodes: 1, gpus_per_node: 8}
+#     - {type: A100, nodes: 2, gpus_per_node: 4}
+#   placement: best_fit          # or first_fit, worst_fit
+#   gpu_types:                   # override or add types
+#     H100: {speed: 2.0, price: 1.8}
 
 outdir: experiments/out

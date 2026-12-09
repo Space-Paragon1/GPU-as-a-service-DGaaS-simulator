@@ -6,7 +6,7 @@ __version__ = "0.2.0"
 __all__ = [
     "__version__",
     "SimEngine", "Job", "Event", "SimulationStallError",
-    "GPUCluster",
+    "GPUCluster", "GPUType", "Node", "GPU_TYPES", "build_cluster",
     "FIFOScheduler", "SJFScheduler", "TenantFairScheduler",
     "EDFScheduler", "PriorityScheduler", "RoundRobinScheduler",
     "EASYBackfillScheduler",
@@ -16,7 +16,7 @@ __all__ = [
     "SCHEDULERS", "RunResult", "run_one", "summarize",
 ]
 
-from gdaas_sim.cluster.cluster import GPUCluster
+from gdaas_sim.cluster.cluster import GPU_TYPES, GPUCluster, GPUType, Node, build_cluster
 from gdaas_sim.config import ExperimentConfig
 from gdaas_sim.metrics.collector import MetricsCollector
 from gdaas_sim.runner import SCHEDULERS, RunResult, run_one, summarize

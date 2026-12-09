@@ -178,7 +178,8 @@ def parse_config(argv: Optional[List[str]] = None) -> ExperimentConfig:
     ap.add_argument("--config", default=None,
                     help="Path to a YAML experiment config. Other flags are ignored when set.")
     ap.add_argument("--outdir",        default="experiments/out")
-    ap.add_argument("--total_gpus",    type=int,   default=16)
+    ap.add_argument("--total_gpus",    type=int,   default=None,
+                    help="GPUs on a single node (default 16; use a config for nodes)")
     ap.add_argument("--n_jobs",        type=int,   default=800)
     ap.add_argument("--seeds",         type=int,   nargs="+", default=[1, 2, 3])
     points = ap.add_mutually_exclusive_group()
@@ -218,11 +219,13 @@ def main(argv: Optional[List[str]] = None) -> pd.DataFrame:
     print_banner()
 
     workloads = cfg.build_workloads()
+    cluster = cfg.build_cluster()
+    capacity = cluster.effective_gpus
     total_runs = len(cfg.schedulers) * len(workloads)
     rows: List[dict] = []
 
     console.print(
-        f"\n[dim]Cluster:[/dim] [bold]{cfg.total_gpus}[/bold] GPUs  "
+        f"\n[dim]Cluster:[/dim] [bold]{cluster.describe()}[/bold]  "
         f"[dim]Jobs/run:[/dim] [bold]{cfg.n_jobs}[/bold]  "
         f"[dim]Total runs:[/dim] [bold]{total_runs}[/bold]\n"
     )
@@ -241,13 +244,14 @@ def main(argv: Optional[List[str]] = None) -> pd.DataFrame:
                     task,
                     description=(
                         f"[cyan]{SCHEDULER_LABELS[sch]:14s}[/cyan]"
-                        f" load=[yellow]{wl.offered_load(cfg.total_gpus):.2f}[/yellow]"
+                        f" load=[yellow]{wl.offered_load(capacity):.2f}[/yellow]"
                         f" seed=[dim]{wl.seed}[/dim]"
                     ),
                 )
                 params = cfg.scheduler_params.get(sch)
                 rows.append(run_one(
                     sch, cfg.total_gpus, wl, scheduler_params=params, engine_params=cfg.engine,
+                    cluster=cfg.cluster,
                 ).summary)
                 progress.advance(task)
 

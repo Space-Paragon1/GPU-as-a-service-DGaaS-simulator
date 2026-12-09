@@ -35,6 +35,11 @@ class WorkloadConfig:
     # several times, because jobs that exceed their requested time are killed.
     estimate_factor: float = 1.0
 
+    # GPU types a job accepts, sampled uniformly per job, e.g.
+    # ((), ("H100",), ("H100", "A100")). An empty tuple means any type.
+    # None = every job runs on any type.
+    gpu_type_choices: Optional[Tuple[Tuple[str, ...], ...]] = None
+
     seed: int = 7
 
     def __post_init__(self) -> None:
@@ -47,6 +52,10 @@ class WorkloadConfig:
                 )
             if any(w < 0 for w in self.tenant_mix) or sum(self.tenant_mix) <= 0:
                 raise ValueError("tenant_mix must be non-negative with a positive sum")
+        if self.gpu_type_choices is not None:
+            self.gpu_type_choices = tuple(tuple(c or ()) for c in self.gpu_type_choices)
+            if not self.gpu_type_choices:
+                raise ValueError("gpu_type_choices must not be empty (use None for any type)")
         if self.estimate_factor < 1.0:
             raise ValueError(
                 f"estimate_factor must be >= 1.0 (estimates never undershoot), "
@@ -63,16 +72,20 @@ class WorkloadConfig:
         """Expected GPU-time per job: E[duration] x E[gpus]."""
         return self.duration_mean * self.mean_gpus
 
-    def offered_load(self, total_gpus: int) -> float:
+    def offered_load(self, total_gpus: float) -> float:
         """
         Offered load (rho): GPU demand arriving per time unit / GPUs available.
 
         Below 1.0 the cluster can keep up on average. Above 1.0 the queue grows
         without bound and results depend on n_jobs rather than on the scheduler.
+
+        Durations are measured on a reference GPU (speed 1.0), so on a cluster
+        with faster or slower GPU types pass its capacity in reference GPUs,
+        ``GPUCluster.effective_gpus``.
         """
         return self.arrival_rate * self.mean_gpu_demand / total_gpus
 
-    def with_load(self, load: float, total_gpus: int) -> "WorkloadConfig":
+    def with_load(self, load: float, total_gpus: float) -> "WorkloadConfig":
         """Return a copy whose arrival_rate gives offered load ``load`` on ``total_gpus``."""
         if load <= 0:
             raise ValueError(f"load must be > 0, got {load}")
@@ -104,6 +117,11 @@ def generate_synthetic(cfg: WorkloadConfig) -> List[Job]:
     priorities = rng.integers(0, max(cfg.priority_levels, 1), size=cfg.n_jobs)
     # Drawn last so the other values don't depend on estimate_factor
     estimate_factors = rng.uniform(1.0, cfg.estimate_factor, size=cfg.n_jobs)
+    # Only drawn when set, so existing workloads are unchanged
+    type_picks = (
+        rng.integers(0, len(cfg.gpu_type_choices), size=cfg.n_jobs)
+        if cfg.gpu_type_choices is not None else None
+    )
 
     jobs: List[Job] = []
     for i in range(cfg.n_jobs):
@@ -117,6 +135,10 @@ def generate_synthetic(cfg: WorkloadConfig) -> List[Job]:
             max_wait = None
             deadline = (arr + cfg.batch_deadline_slack) if cfg.batch_deadline_slack else None
 
+        allowed = None
+        if type_picks is not None:
+            allowed = cfg.gpu_type_choices[int(type_picks[i])] or None
+
         jobs.append(
             Job(
                 job_id=f"job_{i:05d}",
@@ -128,6 +150,7 @@ def generate_synthetic(cfg: WorkloadConfig) -> List[Job]:
                 deadline=deadline,
                 priority=int(priorities[i]),
                 estimated_duration=dur * float(estimate_factors[i]),
+                allowed_gpu_types=allowed,
             )
         )
 
