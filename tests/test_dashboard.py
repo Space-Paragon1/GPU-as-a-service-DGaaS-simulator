@@ -67,3 +67,16 @@ def test_dashboard_cluster_controls():
     assert any("3 nodes × 2 H100 GPUs" in c.value for c in at.caption)
     at.radio[0].set_value("Node").run()
     assert not at.exception, at.exception
+
+
+def test_dashboard_service_tiers_and_quota():
+    at = _app()
+    for i, tier in enumerate(["gold", "silver", "spot"]):
+        next(s for s in at.selectbox if s.label == f"tenant_{i}").select(tier).run()
+    next(c for c in at.checkbox if c.label == "Limit GPUs per tenant").check().run()
+    labels = [c.label for c in at.checkbox]
+    at.checkbox[labels.index("Priority (preemptive)")].check().run()
+    at.button[0].click().run()
+    assert not at.exception, at.exception
+    assert not any("Assign tenants to service tiers" in i.value for i in at.info)
+    assert len(at.dataframe) >= 2  # tier table + summary
