@@ -18,7 +18,8 @@ SUMMARY_KEYS = {
     "sim_end_time", "jobs_arrived", "jobs_finished", "jobs_unfinished", "utilization",
     "avg_wait", "p50_wait", "p95_wait", "p99_wait", "max_wait", "avg_turnaround",
     "avg_slowdown", "p95_slowdown", "sla_wait_violations", "sla_deadline_violations",
-    "jain_slowdown", "jain_gpu_time",
+    "jain_slowdown", "jain_gpu_time", "fair_share_gap", "preemptions", "wasted_gpu_time",
+    "useful_utilization",
 }
 
 
@@ -106,3 +107,19 @@ def test_cli_bad_config_exits_with_error(tmp_path):
     )
     assert proc.returncode != 0
     assert "unknown key" in proc.stderr
+
+
+def test_make_scheduler_passes_params():
+    s = make_scheduler("sjf", starvation_threshold=25.0)
+    assert s.starvation_threshold == 25.0
+
+
+def test_make_scheduler_bad_param_raises():
+    with pytest.raises(ValueError, match="Invalid parameters for scheduler 'fifo'"):
+        make_scheduler("fifo", starvation_threshold=25.0)
+
+
+def test_fair_share_has_lowest_gap_with_skewed_tenants():
+    wl = WorkloadConfig(n_jobs=600, seed=1, tenant_mix=(0.7, 0.2, 0.1)).with_load(0.95, 16)
+    gaps = {name: run_one(name, 16, wl).summary["fair_share_gap"] for name in ("fifo", "fair")}
+    assert gaps["fair"] < gaps["fifo"]

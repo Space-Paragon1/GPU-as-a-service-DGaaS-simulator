@@ -12,6 +12,8 @@ schedulers:
   - priority
   - rr
   - backfill
+  - priority-preempt
+  - edf-preempt
 
 seeds: [1, 2, 3]
 
@@ -27,5 +29,18 @@ workload:
   duration_sigma: 0.8
   gpu_req_choices: [1, 1, 1, 2, 2, 4]
   interactive_frac: 0.25
+  # tenant_mix: [0.7, 0.2, 0.1]   # one heavy tenant, two light ones
+  # estimate_factor: 3.0          # users overestimate runtimes by up to 3x
+
+# Optional constructor arguments per scheduler, e.g.:
+# scheduler_params:
+#   sjf: {starvation_threshold: 50}
+#   fair: {half_life: 100, weights: {tenant_0: 2.0}}
+
+# SimEngine settings for preemptive schedulers: time to resume an evicted job,
+# and whether eviction keeps progress (checkpoint) or loses it (kill)
+engine:
+  restart_overhead: 0.5
+  preemption_mode: checkpoint
 
 outdir: experiments/out

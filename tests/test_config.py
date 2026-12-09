@@ -100,3 +100,34 @@ def test_build_workloads_from_loads():
 def test_build_workloads_from_arrival_rates():
     cfg = ExperimentConfig(seeds=[7], arrival_rates=[0.2, 0.4])
     assert [(w.arrival_rate, w.seed) for w in cfg.build_workloads()] == [(0.2, 7), (0.4, 7)]
+
+
+def test_scheduler_params_accepted():
+    cfg = ExperimentConfig(scheduler_params={"sjf": {"starvation_threshold": 50}})
+    assert cfg.scheduler_params["sjf"]["starvation_threshold"] == 50
+
+
+@pytest.mark.parametrize("params,match", [
+    ({"lottery": {}}, "Unknown scheduler"),
+    ({"sjf": {"threshold": 5}}, "Invalid parameters"),
+    ({"sjf": 5}, "must be a mapping"),
+])
+def test_bad_scheduler_params_raise(params, match):
+    with pytest.raises(ValueError, match=match):
+        ExperimentConfig(scheduler_params=params)
+
+
+def test_engine_settings_accepted():
+    cfg = ExperimentConfig(engine={"restart_overhead": 1.0, "preemption_mode": "kill"})
+    assert cfg.engine["preemption_mode"] == "kill"
+
+
+@pytest.mark.parametrize("engine", [{"overhead": 1.0}, {"preemption_mode": "pause"}])
+def test_bad_engine_settings_raise(engine):
+    with pytest.raises(ValueError):
+        ExperimentConfig(engine=engine)
+
+
+def test_default_schedulers_are_all_registered():
+    from gdaas_sim.runner import SCHEDULERS
+    assert ExperimentConfig().schedulers == list(SCHEDULERS)

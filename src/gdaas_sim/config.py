@@ -5,12 +5,17 @@ Example config_default.yaml
 ----------------------------
 total_gpus: 16
 n_jobs: 800
-schedulers: [fifo, sjf, fair, edf, priority, rr, backfill]
+schedulers: [fifo, sjf, fair, edf, priority, rr, backfill]   # default: all
 seeds: [1, 2, 3]
 loads: [0.5, 0.7, 0.85, 0.95]   # offered load (rho); or give arrival_rates instead
 workload:                       # optional WorkloadConfig overrides
   n_tenants: 3
   duration_mean: 10.0
+scheduler_params:               # optional constructor arguments per scheduler
+  sjf: {starvation_threshold: 50}
+engine:                         # optional SimEngine settings (used by preemptive schedulers)
+  restart_overhead: 1.0
+  preemption_mode: checkpoint   # or kill
 outdir: experiments/out
 """
 from __future__ import annotations
@@ -26,6 +31,12 @@ DEFAULT_LOADS = [0.5, 0.7, 0.85, 0.95]
 _SWEEP_FIELDS = {"n_jobs", "arrival_rate", "seed"}
 
 
+def _all_schedulers() -> List[str]:
+    from gdaas_sim.runner import SCHEDULERS
+
+    return list(SCHEDULERS)
+
+
 @dataclass
 class ExperimentConfig:
     """
@@ -38,18 +49,18 @@ class ExperimentConfig:
 
     total_gpus: int = 16
     n_jobs: int = 800
-    schedulers: List[str] = field(
-        default_factory=lambda: ["fifo", "sjf", "fair", "edf", "priority", "rr", "backfill"]
-    )
+    schedulers: List[str] = field(default_factory=_all_schedulers)
     seeds: List[int] = field(default_factory=lambda: [1, 2, 3])
     loads: Optional[List[float]] = None
     arrival_rates: Optional[List[float]] = None
     workload: Dict[str, Any] = field(default_factory=dict)
+    scheduler_params: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    engine: Dict[str, Any] = field(default_factory=dict)
     outdir: str = "experiments/out"
 
     def __post_init__(self) -> None:
         # Imported here: the runner imports this module's package
-        from gdaas_sim.runner import SCHEDULERS
+        from gdaas_sim.runner import SCHEDULERS, make_scheduler
 
         if self.loads is not None and self.arrival_rates is not None:
             raise ValueError("Set either 'loads' or 'arrival_rates', not both")
@@ -73,6 +84,18 @@ class ExperimentConfig:
         if not points or any(p <= 0 for p in points):
             raise ValueError("loads / arrival_rates must be a non-empty list of values > 0")
 
+        for name, params in self.scheduler_params.items():
+            if not isinstance(params, dict):
+                raise ValueError(f"scheduler_params.{name} must be a mapping, got {params!r}")
+            make_scheduler(name, **params)  # raises ValueError for a bad name or argument
+
+        from gdaas_sim.sim.engine import SimEngine
+
+        try:
+            SimEngine(**self.engine)
+        except TypeError as e:
+            raise ValueError(f"Invalid engine setting: {e}") from None
+
         valid = {f.name for f in fields(WorkloadConfig)} - _SWEEP_FIELDS
         bad = sorted(set(self.workload) - valid)
         if bad:
@@ -91,8 +114,9 @@ class ExperimentConfig:
     def base_workload(self) -> WorkloadConfig:
         """WorkloadConfig with this experiment's overrides, before load and seed are set."""
         overrides = dict(self.workload)
-        if "gpu_req_choices" in overrides:
-            overrides["gpu_req_choices"] = tuple(overrides["gpu_req_choices"])
+        for key in ("gpu_req_choices", "tenant_mix"):
+            if overrides.get(key) is not None:
+                overrides[key] = tuple(overrides[key])
         return WorkloadConfig(n_jobs=self.n_jobs, **overrides)
 
     def build_workloads(self) -> List[WorkloadConfig]:

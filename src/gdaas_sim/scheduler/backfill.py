@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import heapq
 from collections import deque
-from typing import Deque, List, Optional, Tuple
+from typing import Deque, Dict, Optional, Tuple
 
 from gdaas_sim.scheduler.base import SchedulerBase
 from gdaas_sim.sim.engine import Job
@@ -29,26 +28,32 @@ class EASYBackfillScheduler(SchedulerBase):
     Algorithm (per pick_next call)
     --------------------------------
     a) If the pivot fits current available GPUs → dispatch it immediately.
-    b) Otherwise, compute shadow_time = earliest time pivot can start
-       (walk running-job finish times in order, accumulate freed GPUs).
-    c) Scan queue[1:] for a "backfill candidate":
-           gpus_required <= available_gpus
-           AND now + duration <= shadow_time
-       Dispatch the first eligible candidate found.
+    b) Otherwise compute the pivot's reservation by walking running jobs in
+       order of their *estimated* end time, accumulating the GPUs they free:
+         shadow_time = when enough GPUs will be free for the pivot
+         extra_gpus  = GPUs free at shadow_time beyond what the pivot needs
+    c) Scan queue[1:] in arrival order for the first job that fits the GPUs
+       available now and either
+         - is estimated to finish by shadow_time, or
+         - needs no more than extra_gpus (it may run past shadow_time, since
+           the pivot won't need those GPUs).
     d) If no candidate qualifies → return None (stall).
+
+    Only runtime *estimates* (``Job.runtime_estimate``) are used for planning,
+    as a real scheduler only knows the time users requested. With exact
+    estimates the pivot is never delayed past its reservation; with
+    overestimates jobs end early and the reservation is recomputed.
 
     Complexity
     ----------
-    pick_next: O(n log n) worst case (shadow_time sort) + O(n) queue scan.
-    on_job_finish: O(n) list comprehension + O(n log n) heapify (bounded queue).
-    For production use with millions of jobs, replace the list+heapify with a
-    sorted container (e.g. SortedList from sortedcontainers).
+    pick_next: O(r log r) to sort the r running jobs + O(n) queue scan.
+    on_job_start / on_job_finish: O(1).
     """
 
     def __init__(self):
         self._queue: Deque[Job] = deque()
-        # min-heap of (expected_finish_time, job_id, gpus_required)
-        self._running: List[Tuple[float, str, int]] = []
+        # job_id -> (estimated_finish_time, gpus_required) for running jobs
+        self._running: Dict[str, Tuple[float, int]] = {}
 
     # ------------------------------------------------------------------
     # SchedulerBase hooks
@@ -58,14 +63,12 @@ class EASYBackfillScheduler(SchedulerBase):
         self._queue.append(job)
 
     def on_job_start(self, job: Job, now: float) -> None:
-        """Record a newly started job so we can compute future GPU availability."""
-        expected_finish = now + job.duration
-        heapq.heappush(self._running, (expected_finish, job.job_id, job.gpus_required))
+        """Record a newly started job so we can plan future GPU availability."""
+        self._running[job.job_id] = (now + job.runtime_estimate, job.gpus_required)
 
     def on_job_finish(self, job: Job, now: float) -> None:
         """Remove a completed job from the running set."""
-        self._running = [e for e in self._running if e[1] != job.job_id]
-        heapq.heapify(self._running)
+        self._running.pop(job.job_id, None)
 
     def pick_next(self, now: float, available_gpus: int) -> Optional[Job]:
         if not self._queue:
@@ -78,39 +81,51 @@ class EASYBackfillScheduler(SchedulerBase):
             self._queue.popleft()
             return pivot
 
-        # Case B: pivot cannot run → compute its shadow (reservation) time
-        shadow_time = self._compute_shadow_time(
+        # Case B: pivot cannot run → reserve GPUs for it and backfill around it
+        shadow_time, extra_gpus = self._compute_reservation(
+            now=now,
             available_gpus=available_gpus,
             pivot_gpus=pivot.gpus_required,
         )
 
-        # Scan the rest of the queue for a valid backfill candidate
         for i in range(1, len(self._queue)):
             candidate = self._queue[i]
-            fits_now = candidate.gpus_required <= available_gpus
-            finishes_before_shadow = (now + candidate.duration) <= shadow_time
-            if fits_now and finishes_before_shadow:
+            if candidate.gpus_required > available_gpus:
+                continue
+            finishes_before_shadow = now + candidate.runtime_estimate <= shadow_time
+            uses_only_extra_gpus = candidate.gpus_required <= extra_gpus
+            if finishes_before_shadow or uses_only_extra_gpus:
                 del self._queue[i]  # O(n) deque deletion — acceptable at this scale
                 return candidate
 
-        return None  # nothing can run without violating the pivot's reservation
+        return None  # nothing can run without delaying the pivot
 
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _compute_shadow_time(self, available_gpus: int, pivot_gpus: int) -> float:
+    def _compute_reservation(
+        self, now: float, available_gpus: int, pivot_gpus: int
+    ) -> Tuple[float, int]:
         """
-        Return the earliest future time at which ``pivot_gpus`` GPUs will be free.
+        Return ``(shadow_time, extra_gpus)`` for a pivot needing ``pivot_gpus``.
 
-        Walk running jobs in finish-time order, accumulating the GPUs they release.
-        Stop as soon as the cumulative freed GPUs meet or exceed ``pivot_gpus``.
+        Walk running jobs in estimated-finish order, accumulating the GPUs they
+        release, until at least ``pivot_gpus`` are free. Jobs ending at that same
+        moment also count towards the GPUs free at shadow_time.
         """
         free = available_gpus
-        for finish_time, _job_id, gpus in sorted(self._running):
+        ends = sorted(self._running.values())
+        for i, (finish_time, gpus) in enumerate(ends):
             free += gpus
             if free >= pivot_gpus:
-                return finish_time
-        # Fallback: all running jobs finish but still not enough GPUs (shouldn't
-        # happen in a correct simulation, but return a large sentinel just in case).
-        return float("inf")
+                for later_finish, later_gpus in ends[i + 1:]:
+                    if later_finish > finish_time:
+                        break
+                    free += later_gpus
+                # A job running past its estimate is treated as ending now
+                return max(finish_time, now), free - pivot_gpus
+        # Not enough GPUs even after every running job ends. The engine rejects
+        # jobs larger than the cluster, so this only happens if the scheduler
+        # is used on its own.
+        return float("inf"), 0

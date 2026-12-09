@@ -67,3 +67,11 @@ def test_sjf_returns_none_when_all_oversized():
 def test_sjf_empty_returns_none():
     s = SJFScheduler()
     assert s.pick_next(now=0.0, available_gpus=8) is None
+
+
+def test_sjf_ranks_by_estimate_not_true_duration():
+    """SJF only knows what users requested; a short job with a huge estimate goes last."""
+    s = SJFScheduler()
+    s.on_job_arrival(Job("really_short", 0.0, 1.0, estimated_duration=50.0), now=0.0)
+    s.on_job_arrival(Job("medium", 0.0, 5.0, estimated_duration=6.0), now=0.0)
+    assert s.pick_next(now=0.0, available_gpus=4).job_id == "medium"

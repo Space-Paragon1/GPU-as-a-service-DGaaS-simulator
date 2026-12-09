@@ -19,15 +19,18 @@ Built in Python 3.10+ with **no simulation framework dependencies** — just a h
        +-------v------+   +--------v-----+   +---------v------+
        |  Scheduler   |   |  GPUCluster  |   | MetricsCollect |
        |  (pluggable) |   | (allocate /  |   | (wait, util,   |
-       |  7 algorithms|   |  release)    |   |  fairness, SLA)|
+       |  9 variants  |   |  release)    |   |  fairness, SLA)|
        +--------------+   +--------------+   +----------------+
                |
     +----------+----------+----------+-----------+-----------+----------+
     |          |          |          |           |           |          |
   FIFO       SJF      FairShare    EDF       Priority  RoundRobin  EASYBackfill
+                                  (+ preemptive)  (+ preemptive)
 ```
 
 **Event loop:** arrivals and completions are pushed onto a `heapq`. At each tick the engine pops the earliest event, calls the scheduler's `pick_next()`, allocates GPUs, and schedules the finish event. No external framework (SimPy, etc.) is used.
+
+**Preemption:** after dispatching, the engine asks the scheduler's `plan_preemption()` for running jobs to evict. Evicted jobs release their GPUs and rejoin the queue; their pending finish events are invalidated with a per-job generation counter. In `checkpoint` mode (default) a job keeps its progress; in `kill` mode it starts over. An optional `restart_overhead` is charged each time a job resumes. Overhead and lost progress are reported as wasted GPU-time.
 
 **No silent failures:** the engine rejects jobs that could never fit on the cluster, and raises `SimulationStallError` if a run ends with jobs still unfinished. Runs cut short with `end_time` report their unfinished jobs instead of dropping them.
 
@@ -37,26 +40,34 @@ Built in Python 3.10+ with **no simulation framework dependencies** — just a h
 
 ## Scheduling Algorithms
 
-| Algorithm | Key Property | Complexity |
+| Name (`SCHEDULERS` key) | Key Property | Options |
 |-----------|-------------|------------|
-| **FIFO** | Arrival order; blocks on head-of-queue | O(1) |
-| **SJF** | Shortest expected duration first, non-preemptive | O(log n) heap |
-| **Fair Share** | Tenant with the fewest GPUs currently running served first | O(n) scan, O(1) remove |
-| **EDF** | Earliest absolute deadline first | O(log n) heap |
-| **Priority** | User-assigned integer priority, FIFO tiebreak | O(log n) heap |
-| **Round Robin** | Per-tenant turn-taking, FIFO within tenant | O(n) worst case |
-| **EASY Backfill** | SLURM-style pivot reservation + backfill window | O(n log n) |
+| **FIFO** (`fifo`) | Arrival order; blocks on head-of-queue | |
+| **SJF** (`sjf`) | Shortest runtime *estimate* first, non-preemptive | `starvation_threshold` |
+| **Fair Share** (`fair`) | Tenant with the lowest usage relative to its share weight served first | `half_life`, `weights` |
+| **EDF** (`edf`) | Earliest absolute deadline first | `starvation_threshold`, `preemptive` |
+| **Priority** (`priority`) | User-assigned integer priority, FIFO tiebreak | `starvation_threshold`, `preemptive` |
+| **Round Robin** (`rr`) | Per-tenant turn-taking, FIFO within tenant | |
+| **EASY Backfill** (`backfill`) | SLURM-style pivot reservation + backfill on runtime estimates | |
+| **Priority (preemptive)** (`priority-preempt`) | Evicts lower-priority running jobs to start a higher-priority one now | |
+| **EDF (preemptive)** (`edf-preempt`) | Evicts later-deadline running jobs to start an earlier-deadline one now | |
+
+Options are passed as `scheduler_params` (see [Configuration](#configuration)):
+
+- **`starvation_threshold`** (SJF, EDF, Priority): skipping jobs that don't fit keeps GPUs busy but lets narrow or highly ranked jobs jump ahead of a wide one forever. Once a job has been queued this long, it is served first, and GPUs are held for it until it fits. At load 0.95, a threshold of 50 cuts SJF's max wait from 252 to 57 time units, while average slowdown rises from 1.45 to 1.58.
+- **`preemptive`** (EDF, Priority): evict strictly lower-ranked running jobs, lowest first, only when that frees enough GPUs for the next job to start immediately.
+- **`half_life`**, **`weights`** (Fair Share): by default usage is the GPUs a tenant has running right now. With `half_life > 0`, usage is decayed GPU-time, as in SLURM, so recent heavy users wait. `weights` maps tenant id to share weight (default 1). On these synthetic workloads the instantaneous default gives the lowest fair-share gap; decay targets fairness over long histories.
 
 ### EASY Backfill
 
 The algorithm used by **SLURM** — the dominant scheduler on Top500 supercomputers. It works in two phases:
 
 1. **Pivot reservation** — the head-of-queue job (`queue[0]`) gets a guaranteed start time called the *shadow time*, computed by summing freed GPUs from running jobs until the pivot's requirement is met.
-2. **Backfill** — remaining queued jobs can run *now* if they (a) fit the currently available GPUs and (b) finish before the shadow time, so they never delay the pivot.
+2. **Backfill** — remaining queued jobs can run *now* if they fit the currently available GPUs and either (a) finish before the shadow time, or (b) need no more than the *extra* GPUs, the ones still free at the shadow time after the pivot starts. Either way they never delay the pivot.
 
 This allows small jobs to fill GPU gaps without starving large jobs, improving utilization significantly under mixed workloads.
 
-**Current limitations** (see [ROADMAP.md](ROADMAP.md), Phase 2): only the rule above is implemented. Full EASY also lets a job run past the shadow time if it only uses GPUs the pivot won't need. Jobs are also scheduled on their exact runtimes, while real schedulers only have user estimates.
+Planning uses each job's **runtime estimate** (`Job.estimated_duration`), never its true duration, because a real scheduler only knows the time users requested. Set `WorkloadConfig.estimate_factor` (e.g. 3.0) to generate overestimates, as real users make; the default of 1.0 gives exact estimates.
 
 ---
 
@@ -80,7 +91,7 @@ pip install -e ".[dev,dashboard]"
 ### Run the experiment CLI
 
 ```bash
-# Default sweep: 7 schedulers x 4 load points x 3 seeds = 84 runs
+# Default sweep: 9 schedulers x 4 load points x 3 seeds = 108 runs
 python experiments/run_experiment.py
 
 # Custom sweep by offered load
@@ -95,7 +106,37 @@ python experiments/run_experiment.py --config experiments/config_default.yaml
 
 Load is given as **offered load ρ**: the GPU demand arriving per time unit divided by the GPUs in the cluster (`arrival_rate × mean duration × mean GPUs per job / total_gpus`). Keep it below 1.0. Above that the queue grows without bound and results depend on `n_jobs` more than on the scheduler. Below about 0.7 the cluster is rarely full, so every scheduler looks alike.
 
-Outputs a `results.csv` and eight PNG plots (one per metric, against load) to `experiments/out/`. Config files are checked strictly: an unknown key or invalid value stops the run.
+Outputs a `results.csv` and nine PNG plots (one per metric, against load) to `experiments/out/`.
+
+### Configuration
+
+A YAML config sets the sweep, the workload, per-scheduler options and engine settings. Every section is optional:
+
+```yaml
+total_gpus: 16
+n_jobs: 800
+schedulers: [fifo, sjf, fair, backfill, priority-preempt]   # default: all
+seeds: [1, 2, 3]
+loads: [0.5, 0.7, 0.85, 0.95]       # or arrival_rates: [...]
+
+workload:                           # any WorkloadConfig field
+  n_tenants: 3
+  tenant_mix: [0.7, 0.2, 0.1]       # one heavy tenant, two light ones
+  estimate_factor: 3.0              # users overestimate runtimes by up to 3x
+  gpu_req_choices: [1, 1, 1, 2, 2, 4]
+
+scheduler_params:                   # constructor arguments per scheduler
+  sjf: {starvation_threshold: 50}
+  fair: {half_life: 100, weights: {tenant_0: 2.0}}
+
+engine:                             # used when a scheduler preempts
+  restart_overhead: 0.5
+  preemption_mode: checkpoint       # or kill
+
+outdir: experiments/out
+```
+
+Configs are checked strictly before anything runs: an unknown key, scheduler, scheduler option or invalid value stops the run with an error.
 
 ### Launch the interactive dashboard
 
@@ -106,8 +147,8 @@ streamlit run dashboard/app.py
 Adjust cluster size, offered load, tenants and schedulers in the sidebar — the dashboard re-runs the simulation live and shows:
 - Metric cards + bar charts (slowdown, wait time, max wait, utilization, SLA violations)
 - Plotly Gantt chart of up to 200 jobs, colored by tenant
-- Jain fairness index over per-tenant slowdown, per-tenant slowdown and GPU time
-- Per-job records with CSV download
+- Fair-share gap and Jain index over per-tenant slowdown, per-tenant slowdown and GPU time
+- Per-job records (including preemptions) with CSV download
 
 ### Run the test suite
 
@@ -134,7 +175,18 @@ print(f"Avg slowdown : {s['avg_slowdown']:.2f}")
 print(f"Jain index   : {s['jain_slowdown']:.4f}")
 ```
 
-Scheduler names are the keys of `gdaas_sim.SCHEDULERS`: `fifo`, `sjf`, `fair`, `edf`, `priority`, `rr`, `backfill`. For lower-level control, build the pieces yourself:
+Scheduler names are the keys of `gdaas_sim.SCHEDULERS`: `fifo`, `sjf`, `fair`, `edf`, `priority`, `rr`, `backfill`, `priority-preempt`, `edf-preempt`. Options go in `scheduler_params` and `engine_params`:
+
+```python
+result = run_one(
+    "priority-preempt", total_gpus=16, workload=workload,
+    scheduler_params={"starvation_threshold": 50},
+    engine_params={"restart_overhead": 0.5, "preemption_mode": "checkpoint"},
+)
+print(result.summary["preemptions"], result.summary["wasted_gpu_time"])
+```
+
+For lower-level control, build the pieces yourself:
 
 ```python
 from gdaas_sim import (
@@ -162,13 +214,20 @@ print(metrics.busy_gpu_time / (16 * engine.time))
 | **Bounded Slowdown** | `max(1, turnaround / max(runtime, tau))`, tau = 1 time unit. 1.0 = the job never waited |
 | **SLA Wait Violations** | Count of jobs where `wait_time > job.max_wait` |
 | **SLA Deadline Violations** | Count of jobs where `finish_time > job.deadline` |
+| **Fair-Share Gap** | While jobs are queued, the average fraction of the cluster tenants were owed under a weighted max-min fair split (capped at each tenant's demand) but didn't get. 0 = always fair |
 | **Jain's Fairness Index (`jain_slowdown`)** | `(sum xi)^2 / (n * sum xi^2)` over each tenant's mean slowdown; 1.0 = every tenant slowed down equally |
+| **Preemptions** | Number of times a running job was evicted |
+| **Wasted GPU-Time** | GPU-time spent on restart overhead, plus progress lost in `kill` mode |
+| **Useful Utilization** | Utilization excluding wasted GPU-time |
 | **Jobs Unfinished** | Jobs that arrived but hadn't finished when an `end_time` cutoff was reached |
+
+Wait times are measured to a job's **first** start; time a preempted job spends suspended shows up in turnaround and slowdown instead.
 
 Utilization is computed as a continuous-time integral: `MetricsCollector` tracks the currently-busy GPU count and integrates it incrementally at every job start/finish event, giving an exact result regardless of job overlap patterns.
 
 **Reading the metrics:**
 - Below saturation, utilization equals the offered load for any scheduler that never leaves GPUs idle while work is queued. It only separates schedulers near or above ρ ≈ 0.9. Slowdown and wait show the differences much earlier.
+- The two fairness metrics answer different questions. **Fair-share gap** asks whether each tenant got its share of the cluster while there was contention; Fair Share and Round Robin keep it low. **Jain over slowdown** asks whether every tenant's jobs were slowed down equally. FIFO scores well on that because it ignores tenants entirely, even when one tenant floods the queue. Try `tenant_mix: [0.7, 0.2, 0.1]` to see them diverge.
 - The older `jain_gpu_time` index (Jain over each tenant's total GPU time) is still in the CSV, but it isn't a fairness measure: once every job finishes, each tenant's GPU time is fixed by the workload, so it is identical for every scheduler.
 
 ---
@@ -186,7 +245,8 @@ GPU-as-a-service-DGaaS-simulator/
 │   ├── cluster/
 │   │   └── cluster.py           # GPUCluster (allocate / release)
 │   ├── scheduler/
-│   │   ├── base.py              # SchedulerBase ABC
+│   │   ├── base.py              # SchedulerBase ABC (incl. preemption hooks)
+│   │   ├── ranked.py            # RankedScheduler: shared SJF/EDF/Priority logic
 │   │   ├── fifo.py              # FIFOScheduler
 │   │   ├── sjf.py               # SJFScheduler
 │   │   ├── fair_share.py        # TenantFairScheduler
@@ -210,6 +270,7 @@ GPU-as-a-service-DGaaS-simulator/
 │   ├── test_dashboard.py        # Headless Streamlit smoke tests
 │   ├── test_integration.py      # End-to-end: all 7 schedulers
 │   ├── test_golden.py           # Pinned headline metrics (golden/summary.json)
+│   ├── test_preemption.py       # Engine mechanics, preemptive schedulers, GPU-time conservation
 │   └── test_schedulers/         # One file per scheduler
 │
 ├── experiments/
@@ -257,4 +318,10 @@ These change the reported numbers, so results from earlier versions are not comp
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md) for the full plan to v1.0. Highlights still to come: preemption, a complete EASY Backfill with runtime estimates, node topology and heterogeneous GPU types, a cost model, and trace replay.
+See [ROADMAP.md](ROADMAP.md) for the full plan to v1.0. Done: Phases 0–2 (foundation, trustworthy metrics, scheduler fidelity including preemption). Still to come: node topology and heterogeneous GPU types, a cost model and service tiers, trace replay, and the v1.0 release.
+
+---
+
+## License
+
+[MIT](LICENSE)

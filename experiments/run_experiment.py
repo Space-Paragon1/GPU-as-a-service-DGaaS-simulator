@@ -49,6 +49,8 @@ COLORS = {
     "priority": "#9C27B0",
     "rr":       "#00BCD4",
     "backfill": "#E91E63",
+    "priority-preempt": "#673AB7",
+    "edf-preempt":      "#795548",
 }
 
 PLOT_METRICS = [
@@ -58,6 +60,7 @@ PLOT_METRICS = [
     ("avg_slowdown",            "Average Bounded Slowdown"),
     ("utilization",             "GPU Utilization (fraction)"),
     ("jain_slowdown",           "Jain's Fairness Index (per-tenant slowdown)"),
+    ("fair_share_gap",          "Fair-Share Gap (fraction of cluster owed)"),
     ("sla_wait_violations",     "SLA Wait Violations (count)"),
     ("sla_deadline_violations", "SLA Deadline Violations (count)"),
 ]
@@ -95,10 +98,12 @@ def print_summary_table(df: pd.DataFrame, schedulers: List[str]) -> None:
     table = Table(
         title=f"[bold]Results at load {top_load:.2f}[/bold] (mean over seeds)",
         caption="Wait in time units. Slowdown = bounded slowdown. "
-                "Jain = fairness of per-tenant slowdown (1.0 = equal).",
+                "Jain = fairness of per-tenant slowdown (1.0 = equal). "
+                "Gap = share of the cluster tenants were owed but didn't get (0 = fair).",
         box=box.SIMPLE_HEAD,
         show_edge=False,
         pad_edge=False,
+        collapse_padding=True,
         highlight=True,
     )
     table.add_column("Scheduler", style="bold cyan", no_wrap=True)
@@ -108,8 +113,8 @@ def print_summary_table(df: pd.DataFrame, schedulers: List[str]) -> None:
     table.add_column("Max",       style="yellow", justify="right")
     table.add_column("Slowdn",    style="yellow", justify="right")
     table.add_column("SLA-W",     style="red",    justify="right")
-    table.add_column("SLA-DL",    style="red",    justify="right")
     table.add_column("Jain",      style="blue",   justify="right")
+    table.add_column("Gap",       style="blue",   justify="right")
 
     for sch in schedulers:
         if sch not in summary.index:
@@ -123,8 +128,8 @@ def print_summary_table(df: pd.DataFrame, schedulers: List[str]) -> None:
             _fmt(row["max_wait"], 1),
             _fmt(row["avg_slowdown"], 2),
             _fmt(row["sla_wait_violations"], 1),
-            _fmt(row["sla_deadline_violations"], 1),
             _fmt(row["jain_slowdown"], 3),
+            _fmt(row["fair_share_gap"], 3),
         )
     console.print(table)
 
@@ -240,7 +245,10 @@ def main(argv: Optional[List[str]] = None) -> pd.DataFrame:
                         f" seed=[dim]{wl.seed}[/dim]"
                     ),
                 )
-                rows.append(run_one(sch, cfg.total_gpus, wl).summary)
+                params = cfg.scheduler_params.get(sch)
+                rows.append(run_one(
+                    sch, cfg.total_gpus, wl, scheduler_params=params, engine_params=cfg.engine,
+                ).summary)
                 progress.advance(task)
 
     df = pd.DataFrame(rows)

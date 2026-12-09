@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from gdaas_sim.cluster.cluster import GPUCluster
-from gdaas_sim.metrics.collector import MetricsCollector
+from gdaas_sim.metrics.collector import MetricsCollector, max_min_entitlements
 from gdaas_sim.sim.engine import Job
 
 
@@ -244,3 +244,52 @@ def test_finalize_records_unfinished_jobs():
     mc.finalize(now=10.0, cluster=GPUCluster(total_gpus=4), unfinished=[running, queued])
     assert mc.jobs_unfinished == 2
     assert mc.unfinished_waits == [pytest.approx(2.0), pytest.approx(6.0)]
+
+
+# -------------------------------------------------------------------------
+# Fair-share gap
+# -------------------------------------------------------------------------
+
+def test_entitlements_equal_split():
+    assert max_min_entitlements({"a": 10, "b": 10}, 8) == {"a": 4.0, "b": 4.0}
+
+
+def test_entitlements_small_demand_capped_and_rest_redistributed():
+    ent = max_min_entitlements({"a": 1, "b": 10, "c": 10}, 9)
+    assert ent == {"a": pytest.approx(1.0), "b": pytest.approx(4.0), "c": pytest.approx(4.0)}
+
+
+def test_entitlements_weighted():
+    ent = max_min_entitlements({"a": 10, "b": 10}, 8, weights={"a": 3.0})
+    assert ent == {"a": pytest.approx(6.0), "b": pytest.approx(2.0)}
+
+
+def test_entitlements_no_contention_give_demand():
+    assert max_min_entitlements({"a": 2, "b": 3}, 8) == {"a": 2.0, "b": 3.0}
+
+
+def test_fair_share_gap_none_without_queueing():
+    mc = MetricsCollector()
+    mc.on_run_start(GPUCluster(total_gpus=4))
+    job = Job("j0", 0.0, 5.0)
+    mc.on_job_arrival(job, now=0.0)
+    mc.on_job_start(job, now=0.0)
+    job.start_time, job.finish_time = 0.0, 5.0
+    mc.on_job_finish(job, now=5.0)
+    assert mc.fair_share_gap() is None
+
+
+def test_fair_share_gap_when_one_tenant_hogs():
+    """t0 holds all 4 GPUs for 10 units while t1 waits: t1 is owed 2 GPUs (half the cluster)."""
+    mc = MetricsCollector()
+    mc.on_run_start(GPUCluster(total_gpus=4))
+    hog = Job("hog", 0.0, 10.0, gpus_required=4, tenant_id="t0")
+    waiter = Job("waiter", 0.0, 10.0, gpus_required=2, tenant_id="t1")
+    mc.on_job_arrival(hog, now=0.0)
+    mc.on_job_arrival(waiter, now=0.0)
+    mc.on_job_start(hog, now=0.0)
+    hog.start_time, hog.finish_time = 0.0, 10.0
+    mc.on_job_finish(hog, now=10.0)
+    mc.on_job_start(waiter, now=10.0)
+    assert mc.contended_time == pytest.approx(10.0)
+    assert mc.fair_share_gap() == pytest.approx(0.5)

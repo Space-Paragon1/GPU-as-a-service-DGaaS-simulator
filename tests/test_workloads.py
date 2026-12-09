@@ -120,3 +120,39 @@ def test_measured_utilization_matches_offered_load():
     metrics, engine = MetricsCollector(), SimEngine()
     engine.run(generate_synthetic(cfg), GPUCluster(16), FIFOScheduler(), metrics)
     assert metrics.busy_gpu_time / (16 * engine.time) == pytest.approx(0.6, abs=0.04)
+
+
+def test_estimates_exact_by_default():
+    jobs = generate_synthetic(WorkloadConfig(n_jobs=100, seed=1))
+    assert all(j.runtime_estimate == j.duration for j in jobs)
+
+
+def test_estimates_within_factor():
+    jobs = generate_synthetic(WorkloadConfig(n_jobs=500, seed=1, estimate_factor=3.0))
+    ratios = [j.estimated_duration / j.duration for j in jobs]
+    assert all(1.0 <= r <= 3.0 for r in ratios)
+    assert max(ratios) > 2.0  # actually overestimates
+
+
+def test_estimate_factor_does_not_change_other_fields():
+    a = generate_synthetic(WorkloadConfig(n_jobs=50, seed=4))
+    b = generate_synthetic(WorkloadConfig(n_jobs=50, seed=4, estimate_factor=5.0))
+    assert [(j.arrival_time, j.duration, j.gpus_required, j.tenant_id) for j in a] == \
+           [(j.arrival_time, j.duration, j.gpus_required, j.tenant_id) for j in b]
+
+
+def test_estimate_factor_below_one_raises():
+    with pytest.raises(ValueError, match="estimate_factor"):
+        WorkloadConfig(estimate_factor=0.5)
+
+
+def test_tenant_mix_skews_submissions():
+    jobs = generate_synthetic(WorkloadConfig(n_jobs=4000, seed=2, tenant_mix=(0.7, 0.2, 0.1)))
+    share = sum(j.tenant_id == "tenant_0" for j in jobs) / len(jobs)
+    assert share == pytest.approx(0.7, abs=0.03)
+
+
+@pytest.mark.parametrize("mix", [(0.5, 0.5), (1.0, -1.0, 1.0), (0.0, 0.0, 0.0)])
+def test_invalid_tenant_mix_raises(mix):
+    with pytest.raises(ValueError, match="tenant_mix"):
+        WorkloadConfig(n_tenants=3, tenant_mix=mix)

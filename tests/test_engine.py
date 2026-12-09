@@ -174,3 +174,13 @@ def test_same_jobs_replayed_give_same_results():
     first = {j.job_id: j.start_time for j in _run(jobs, total_gpus=4)[3].values()}
     second = {j.job_id: j.start_time for j in _run(jobs, total_gpus=4)[3].values()}
     assert first == second == {"j0": 0.0, "j1": 5.0}
+
+
+def test_negative_estimate_raises():
+    with pytest.raises(ValueError, match="estimated_duration must be >= 0"):
+        _run([Job("j0", 0.0, 5.0, estimated_duration=-1.0)])
+
+
+def test_engine_runs_true_duration_not_estimate():
+    _, _, _, finished = _run([Job("j0", 0.0, 5.0, estimated_duration=20.0)])
+    assert finished["j0"].finish_time == pytest.approx(5.0)

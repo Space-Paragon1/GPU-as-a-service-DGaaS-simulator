@@ -40,3 +40,12 @@ def test_results_survive_rerun_from_other_widgets():
     at.selectbox[0].select("SJF").run()
     assert not at.exception, at.exception
     assert len(at.metric) == 15
+
+
+def test_dashboard_runs_preemptive_scheduler():
+    at = _app()
+    labels = [c.label for c in at.checkbox]
+    at.checkbox[labels.index("Priority (preemptive)")].check().run()
+    at.button[0].click().run()
+    assert not at.exception, at.exception
+    assert len(at.metric) == 20  # 4 schedulers x 5 cards
