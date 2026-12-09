@@ -16,8 +16,7 @@ failure modes. Those have to be fixed before new features are worth building on 
 
 Measured on 16 GPUs, 800 jobs, seed 1, unless noted.
 
-**Status (2026-12-06):** Phases 0 and 1 (merged in PR #1) fixed #1–#6, #11, #12 and #14 (except
-the LICENSE). Phase 2 fixed #7, #8, #9 and #10. #13 is fixed apart from per-run output directories
+**Status (2026-12-06):** Phases 0 and 1 (merged in PR #1) fixed #1–#6, #11, #12 and #14. Phase 2 fixed #7, #8, #9 and #10. #13 is fixed apart from per-run output directories
 (Phase 4). The test suite has 280 tests at 99% coverage.
 
 | # | Problem | Evidence | Where |
@@ -51,7 +50,7 @@ Cleanup so every later change gets tested and linted automatically.
 - [x] **S** Fix the 31 ruff errors (`ruff check --fix` handles 19 of them)
 - [x] **S** GitHub Actions: `pytest` + `ruff` on Python 3.10, 3.11, 3.12
 - [x] **S** Tests for `config.py`, including that an unknown key or bad file raises an error
-- [ ] **S** Add a LICENSE *(waiting on a choice of license)*
+- [x] **S** Add a LICENSE (MIT)
 - [x] **S** README fixes: Fair Share description (#9), bug count, drop the "132 passed" literal, link to this roadmap
 
 ### Phase 1: Trustworthy numbers (v0.3.0) ← most important

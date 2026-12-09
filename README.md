@@ -319,3 +319,9 @@ These change the reported numbers, so results from earlier versions are not comp
 ## Roadmap
 
 See [ROADMAP.md](ROADMAP.md) for the full plan to v1.0. Done: Phases 0–2 (foundation, trustworthy metrics, scheduler fidelity including preemption). Still to come: node topology and heterogeneous GPU types, a cost model and service tiers, trace replay, and the v1.0 release.
+
+---
+
+## License
+
+[MIT](LICENSE)
