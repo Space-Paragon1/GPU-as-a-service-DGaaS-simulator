@@ -111,11 +111,21 @@ class MetricsCollector:
     tenant_cost: Dict[str, float] = field(default_factory=dict)
     _prices: Dict[str, float] = field(default_factory=dict)  # gpu type -> price
 
+    # Per service tier (jobs with Job.tier set)
+    tier_wait_times: Dict[str, List[float]] = field(default_factory=dict)
+    tier_sla_wait_violations: Dict[str, int] = field(default_factory=dict)
+    tier_preemptions: Dict[str, int] = field(default_factory=dict)
+    tier_cost: Dict[str, float] = field(default_factory=dict)
+
+    # Per-tenant GPU quotas from the cluster; a tenant is never owed more
+    tenant_quotas: Dict[str, int] = field(default_factory=dict)
+
     def on_run_start(self, cluster) -> None:
         """Called by the engine before the first event."""
         self.total_gpus = cluster.total_gpus
         gpu_types = getattr(cluster, "gpu_types", {})
         self._prices = {name: t.price for name, t in gpu_types.items()}
+        self.tenant_quotas = dict(getattr(cluster, "quotas", None) or {})
 
     def _record_interval(self, now: float) -> None:
         """Integrate GPU usage (and the fair-share gap) over [last_time, now]."""
@@ -134,6 +144,9 @@ class MetricsCollector:
         demand = {
             t: self._tenant_running.get(t, 0) + self._tenant_waiting.get(t, 0) for t in tenants
         }
+        for t, quota in self.tenant_quotas.items():
+            if t in demand:
+                demand[t] = min(demand[t], quota)
         ent = max_min_entitlements(demand, self.total_gpus, self.tenant_weights)
         return sum(max(0.0, e - self._tenant_running.get(t, 0)) for t, e in ent.items())
 
@@ -179,14 +192,22 @@ class MetricsCollector:
             self.billed_cost += cost
             self.job_cost[job.job_id] = self.job_cost.get(job.job_id, 0.0) + cost
             self.tenant_cost[tenant] = self.tenant_cost.get(tenant, 0.0) + cost
+            if getattr(job, "tier", None) is not None:
+                self.tier_cost[job.tier] = self.tier_cost.get(job.tier, 0.0) + cost
 
     def price_of(self, job) -> float:
-        """Price per GPU per time unit for ``job`` on the GPU type it is running on."""
-        return self._prices.get(getattr(job, "gpu_type", None), 1.0)
+        """
+        Price per GPU per time unit billed for ``job``: its GPU type's price
+        times its service tier's multiplier.
+        """
+        base = self._prices.get(getattr(job, "gpu_type", None), 1.0)
+        return base * getattr(job, "price_multiplier", 1.0)
 
     def on_job_preempt(self, job, now: float) -> None:
         """A running job was evicted and goes back to waiting."""
         self.preemptions += 1
+        if getattr(job, "tier", None) is not None:
+            self.tier_preemptions[job.tier] = self.tier_preemptions.get(job.tier, 0) + 1
         self._record_interval(now)
         self._current_busy_gpus -= job.gpus_required
         t = job.tenant_id
@@ -210,8 +231,15 @@ class MetricsCollector:
             wait = job.start_time - job.arrival_time
             self.wait_times.append(wait)
             self.tenant_wait_times.setdefault(tenant, []).append(wait)
-            if job.max_wait is not None and wait > job.max_wait:
+            violated = job.max_wait is not None and wait > job.max_wait
+            if violated:
                 self.sla_wait_violations += 1
+            tier = getattr(job, "tier", None)
+            if tier is not None:
+                self.tier_wait_times.setdefault(tier, []).append(wait)
+                self.tier_sla_wait_violations[tier] = (
+                    self.tier_sla_wait_violations.get(tier, 0) + int(violated)
+                )
 
         if job.finish_time is not None:
             tat = job.finish_time - job.arrival_time

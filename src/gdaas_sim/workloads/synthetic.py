@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
+from gdaas_sim.service import SERVICE_TIERS, apply_tier
 from gdaas_sim.sim.engine import Job
 
 
@@ -40,6 +41,12 @@ class WorkloadConfig:
     # None = every job runs on any type.
     gpu_type_choices: Optional[Tuple[Tuple[str, ...], ...]] = None
 
+    # Service tier per tenant, e.g. {"tenant_0": "gold", "tenant_2": "spot"}.
+    # A tenant's jobs take the tier's priority, wait SLA, price multiplier and
+    # preemptibility (see gdaas_sim.service). Tenants not listed keep the
+    # generated priority and SLA.
+    tenant_tiers: Optional[Dict[str, str]] = None
+
     seed: int = 7
 
     def __post_init__(self) -> None:
@@ -56,6 +63,19 @@ class WorkloadConfig:
             self.gpu_type_choices = tuple(tuple(c or ()) for c in self.gpu_type_choices)
             if not self.gpu_type_choices:
                 raise ValueError("gpu_type_choices must not be empty (use None for any type)")
+        if self.tenant_tiers:
+            tenants = {f"tenant_{i}" for i in range(self.n_tenants)}
+            bad_tenants = sorted(set(self.tenant_tiers) - tenants)
+            if bad_tenants:
+                raise ValueError(
+                    f"tenant_tiers names unknown tenant(s) {bad_tenants}; with "
+                    f"n_tenants={self.n_tenants} they are tenant_0..tenant_{self.n_tenants - 1}"
+                )
+            bad_tiers = sorted(set(self.tenant_tiers.values()) - set(SERVICE_TIERS))
+            if bad_tiers:
+                raise ValueError(
+                    f"Unknown service tier(s) {bad_tiers}. Valid tiers: {list(SERVICE_TIERS)}"
+                )
         if self.estimate_factor < 1.0:
             raise ValueError(
                 f"estimate_factor must be >= 1.0 (estimates never undershoot), "
@@ -139,19 +159,21 @@ def generate_synthetic(cfg: WorkloadConfig) -> List[Job]:
         if type_picks is not None:
             allowed = cfg.gpu_type_choices[int(type_picks[i])] or None
 
-        jobs.append(
-            Job(
-                job_id=f"job_{i:05d}",
-                arrival_time=arr,
-                duration=dur,
-                gpus_required=int(gpu_reqs[i]),
-                tenant_id=str(tenants[i]),
-                max_wait=max_wait,
-                deadline=deadline,
-                priority=int(priorities[i]),
-                estimated_duration=dur * float(estimate_factors[i]),
-                allowed_gpu_types=allowed,
-            )
+        job = Job(
+            job_id=f"job_{i:05d}",
+            arrival_time=arr,
+            duration=dur,
+            gpus_required=int(gpu_reqs[i]),
+            tenant_id=str(tenants[i]),
+            max_wait=max_wait,
+            deadline=deadline,
+            priority=int(priorities[i]),
+            estimated_duration=dur * float(estimate_factors[i]),
+            allowed_gpu_types=allowed,
         )
+        tier = (cfg.tenant_tiers or {}).get(job.tenant_id)
+        if tier is not None:
+            apply_tier(job, SERVICE_TIERS[tier])
+        jobs.append(job)
 
     return jobs

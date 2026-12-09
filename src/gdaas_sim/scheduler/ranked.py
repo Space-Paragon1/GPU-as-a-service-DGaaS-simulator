@@ -20,12 +20,14 @@ class RankedScheduler(SchedulerBase):
     it is served before everything else, and if it doesn't fit yet, nothing
     else is dispatched until it does (its GPUs are held for it). Jobs past the
     threshold are served oldest first. ``None`` (the default) disables it.
+    A starving job held back by its tenant's quota gets no GPUs held for it,
+    since freeing GPUs wouldn't let it start.
 
     With ``preemptive=True``, when the next job to serve doesn't fit, running
-    jobs ranked strictly lower are evicted (lowest-ranked first) if that frees
-    enough GPUs for it to start now. On a multi-node cluster the victims all
-    come from one node the job can use, chosen to free the fewest GPUs.
-    Evicted jobs rejoin the queue.
+    preemptible jobs (``Job.preemptible``) ranked strictly lower are evicted
+    (lowest-ranked first) if that frees enough GPUs for it to start now. On a
+    multi-node cluster the victims all come from one node the job can use,
+    chosen to free the fewest GPUs. Evicted jobs rejoin the queue.
 
     Subclasses only define ``rank_key``.
     """
@@ -66,7 +68,7 @@ class RankedScheduler(SchedulerBase):
 
     def pick_next(self, now: float, available_gpus: int) -> Optional[Job]:
         starving = self._oldest_starving(now)
-        if starving is not None:
+        if starving is not None and self.within_quota(starving[2]):
             _, seq, job = starving
             if not self.fits(job, available_gpus):
                 return None  # hold the free GPUs for it
@@ -100,11 +102,13 @@ class RankedScheduler(SchedulerBase):
         if not self.preemptive:
             return []
         target = self._next_to_serve(now)
-        if target is None or self.fits(target, available_gpus):
+        if target is None or self.fits(target, available_gpus) or not self.within_quota(target):
             return []
 
         target_key = self.rank_key(target)
-        candidates = [r for r in running if self.rank_key(r) > target_key]
+        candidates = [
+            r for r in running if r.preemptible and self.rank_key(r) > target_key
+        ]
         # Lowest-ranked first; among equals, the most recently started loses least work
         candidates.sort(
             key=lambda r: (self.rank_key(r), r.start_time if r.start_time is not None else 0.0),

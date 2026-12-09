@@ -43,7 +43,8 @@ class EASYBackfillScheduler(SchedulerBase):
 
     On a multi-node cluster the reservation is on the single node where the
     pivot can start soonest. A backfilled job may use any other node freely;
-    on the reserved node the two rules above apply.
+    on the reserved node the two rules above apply. Jobs held back by their
+    tenant's quota are passed over as pivots (they aren't waiting for GPUs).
 
     Only runtime *estimates* (``Job.runtime_estimate``) are used for planning,
     as a real scheduler only knows the time users requested. With exact
@@ -83,17 +84,24 @@ class EASYBackfillScheduler(SchedulerBase):
         if not self._queue:
             return None
 
-        pivot = self._queue[0]
+        # The pivot is the oldest job that is only waiting for GPUs. A job held
+        # back by its tenant's quota can't use a reservation, so it is passed over.
+        pivot_idx = next(
+            (i for i, j in enumerate(self._queue) if self.within_quota(j)), None
+        )
+        if pivot_idx is None:
+            return None
+        pivot = self._queue[pivot_idx]
 
         # Case A: pivot fits right now → dispatch it
         if self.fits(pivot, available_gpus):
-            self._queue.popleft()
+            del self._queue[pivot_idx]
             return pivot
 
         # Case B: pivot cannot run → reserve GPUs for it and backfill around it
         res_node, shadow_time, extra_gpus = self._reserve(now, available_gpus, pivot)
 
-        for i in range(1, len(self._queue)):
+        for i in range(pivot_idx + 1, len(self._queue)):
             candidate = self._queue[i]
             node_id = self._backfill_node(
                 now, available_gpus, candidate, res_node, shadow_time, extra_gpus

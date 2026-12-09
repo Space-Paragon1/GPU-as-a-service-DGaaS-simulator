@@ -18,12 +18,17 @@ class SchedulerBase(ABC):
     def fits(self, job: Job, available_gpus: int) -> bool:
         """
         Whether ``job`` can start now. With a bound cluster this checks for a
-        node with enough free GPUs of a type the job accepts; otherwise it
-        compares against the plain ``available_gpus`` count.
+        node with enough free GPUs of a type the job accepts, within its
+        tenant's quota; otherwise it compares against the plain
+        ``available_gpus`` count.
         """
         if self.cluster is not None:
             return self.cluster.can_place(job)
         return job.gpus_required <= available_gpus
+
+    def within_quota(self, job: Job) -> bool:
+        """Whether the job's tenant has quota left for it (always, without a cluster)."""
+        return self.cluster is None or self.cluster.within_quota(job)
 
     @abstractmethod
     def on_job_arrival(self, job: Job, now: float) -> None:

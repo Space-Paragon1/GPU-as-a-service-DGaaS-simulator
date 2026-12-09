@@ -40,6 +40,11 @@ class Job:
     # speed s the job runs for duration / s.
     allowed_gpu_types: Optional[Tuple[str, ...]] = None
 
+    # Service terms, usually set from the tenant's service tier
+    tier: Optional[str] = None
+    preemptible: bool = True        # preemptive schedulers may evict it
+    price_multiplier: float = 1.0   # applied to the GPU price when billing
+
     # Filled by simulator
     start_time: Optional[float] = None   # first time the job started running
     finish_time: Optional[float] = None
@@ -154,6 +159,12 @@ class SimEngine:
                     f"Job {j.job_id}: gpus_required must be >= 1, got {j.gpus_required}"
                 )
             if not cluster.could_ever_place(j):
+                quota = cluster.quota_of(j.tenant_id)
+                if quota is not None and j.gpus_required > quota:
+                    raise ValueError(
+                        f"Job {j.job_id} needs {j.gpus_required} GPUs but tenant "
+                        f"{j.tenant_id}'s quota is {quota}; it could never run"
+                    )
                 types = (
                     f" of type {'/'.join(j.allowed_gpu_types)}" if j.allowed_gpu_types else ""
                 )

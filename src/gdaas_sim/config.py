@@ -128,12 +128,20 @@ class ExperimentConfig:
                     f"have. Its GPU types: {sorted(cluster.gpus_by_type())}"
                 )
             for g in sorted(set(base.gpu_req_choices)):
-                probe = Job("probe", 0.0, 1.0, gpus_required=g, allowed_gpu_types=types or None)
+                probe = Job("probe", 0.0, 1.0, gpus_required=g, allowed_gpu_types=types or None,
+                            tenant_id="")
                 if not cluster.could_ever_place(probe):
                     on = f" of type {'/'.join(types)}" if types else ""
                     raise ValueError(
                         f"gpu_req_choices includes {g}, but no node has {g} GPUs{on}"
                     )
+
+        too_small = {t: q for t, q in cluster.quotas.items() if q < max(base.gpu_req_choices)}
+        if too_small:
+            raise ValueError(
+                f"quotas {too_small} are smaller than the largest job "
+                f"({max(base.gpu_req_choices)} GPUs), which could then never run"
+            )
 
     def build_cluster(self):
         """A fresh GPUCluster for one run."""

@@ -74,6 +74,9 @@ class GPUCluster:
         first_fit: the first node in order.
         worst_fit: the node with the most free GPUs, spreading load.
     gpu_types: extra or overriding GPUType definitions, by name.
+    quotas: maximum GPUs each listed tenant may hold at once, e.g.
+        {"tenant_0": 8}. Tenants not listed are unlimited. A job over its
+        tenant's quota waits even if GPUs are free.
     """
 
     def __init__(
@@ -82,6 +85,7 @@ class GPUCluster:
         nodes: Optional[Sequence[Node]] = None,
         placement: str = "best_fit",
         gpu_types: Optional[Dict[str, GPUType]] = None,
+        quotas: Optional[Dict[str, int]] = None,
     ):
         if (total_gpus is None) == (nodes is None):
             raise ValueError("Give either total_gpus or nodes")
@@ -102,6 +106,13 @@ class GPUCluster:
         unknown = sorted({n.gpu_type for n in nodes} - set(self.gpu_types))
         if unknown:
             raise ValueError(f"Unknown GPU type(s) {unknown}. Known: {sorted(self.gpu_types)}")
+
+        quotas = dict(quotas or {})
+        bad = {t: q for t, q in quotas.items() if not isinstance(q, int) or q < 1}
+        if bad:
+            raise ValueError(f"quotas must be whole numbers of GPUs >= 1, got {bad}")
+        self.quotas: Dict[str, int] = quotas
+        self._tenant_used: Dict[str, int] = {}
 
         self.nodes: List[Node] = nodes
         self.placement = placement
@@ -188,16 +199,34 @@ class GPUCluster:
         return allowed is None or node.gpu_type in allowed
 
     def could_ever_place(self, job) -> bool:
-        """Whether some node could host ``job`` once it is empty."""
+        """Whether ``job`` could ever start: within its quota, on some empty node."""
+        quota = self.quotas.get(job.tenant_id)
+        if quota is not None and job.gpus_required > quota:
+            return False
         return any(self.allows(job, n) and n.gpus >= job.gpus_required for n in self.nodes)
+
+    def quota_of(self, tenant_id: str) -> Optional[int]:
+        return self.quotas.get(tenant_id)
+
+    def tenant_gpus(self, tenant_id: str) -> int:
+        """GPUs the tenant's jobs hold right now."""
+        return self._tenant_used.get(tenant_id, 0)
+
+    def within_quota(self, job) -> bool:
+        """Whether starting ``job`` keeps its tenant within its GPU quota."""
+        quota = self.quotas.get(job.tenant_id)
+        return quota is None or self.tenant_gpus(job.tenant_id) + job.gpus_required <= quota
 
     def candidate_nodes(
         self, job, released: Optional[Dict[str, int]] = None
     ) -> List[Node]:
         """
         Nodes where ``job`` fits right now, best first under the placement policy.
-        ``released`` adds hypothetically freed GPUs per node id.
+        ``released`` adds hypothetically freed GPUs per node id. Empty if the
+        job's tenant is at its quota.
         """
+        if not self.within_quota(job):
+            return []
         extra = released or {}
 
         def free(n: Node) -> int:
@@ -217,6 +246,8 @@ class GPUCluster:
         released: Optional[Dict[str, int]] = None,
     ) -> bool:
         """Whether ``job`` can start now (on ``node_id``, if given)."""
+        if not self.within_quota(job):
+            return False
         if node_id is not None:
             n = self._by_id[node_id]
             free = n.free + (released or {}).get(node_id, 0)
@@ -233,6 +264,11 @@ class GPUCluster:
             raise ValueError("gpus_required must be > 0")
         if job.job_id in self._placed:
             raise RuntimeError(f"Job {job.job_id} is already placed on {self._placed[job.job_id]}")
+        if not self.within_quota(job):
+            raise RuntimeError(
+                f"Job {job.job_id} would put tenant {job.tenant_id} over its quota "
+                f"of {self.quotas[job.tenant_id]} GPUs"
+            )
         if node_id is None:
             candidates = self.candidate_nodes(job)
             if not candidates:
@@ -244,6 +280,7 @@ class GPUCluster:
                 raise RuntimeError(f"Job {job.job_id} does not fit on node {node_id}")
         node.free -= job.gpus_required
         self._placed[job.job_id] = node.node_id
+        self._tenant_used[job.tenant_id] = self.tenant_gpus(job.tenant_id) + job.gpus_required
         return node
 
     def release(self, job) -> None:
@@ -253,6 +290,7 @@ class GPUCluster:
         except KeyError:
             raise RuntimeError(f"Job {job.job_id} is not running on this cluster") from None
         node.free += job.gpus_required
+        self._tenant_used[job.tenant_id] -= job.gpus_required
 
     def node_of(self, job_id: str) -> Optional[str]:
         return self._placed.get(job_id)
@@ -261,7 +299,7 @@ class GPUCluster:
         return self._placed.keys()
 
 
-CLUSTER_SPEC_KEYS = ("nodes", "placement", "gpu_types")
+CLUSTER_SPEC_KEYS = ("nodes", "placement", "gpu_types", "quotas")
 
 
 def build_cluster(
@@ -278,6 +316,8 @@ def build_cluster(
         placement: best_fit          # or first_fit, worst_fit
         gpu_types:                   # add GPU types or override speed/price
           H100: {speed: 2.0, price: 1.8}
+        quotas:                      # max GPUs a tenant may hold at once
+          tenant_0: 8
 
     ``total_gpus`` is required when ``nodes`` is absent, and must match the
     node total when both are given.
@@ -295,7 +335,11 @@ def build_cluster(
         base = GPU_TYPES.get(name, GPUType(name))
         types[name] = GPUType(name, float(attrs.get("speed", base.speed)),
                               float(attrs.get("price", base.price)))
-    kwargs: Dict[str, Any] = {"placement": spec.get("placement", "best_fit"), "gpu_types": types}
+    kwargs: Dict[str, Any] = {
+        "placement": spec.get("placement", "best_fit"),
+        "gpu_types": types,
+        "quotas": spec.get("quotas"),
+    }
 
     if spec.get("nodes"):
         cluster = GPUCluster.from_spec(spec["nodes"], **kwargs)

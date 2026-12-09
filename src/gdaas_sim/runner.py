@@ -126,7 +126,22 @@ def summarize(metrics: MetricsCollector, total_gpus: int, sim_end: float) -> Dic
         "capacity_cost":           metrics.capacity_cost,
         "cost_per_work":           metrics.cost_per_work(),
         "avg_job_cost":            _mean(metrics.finished_job_costs),
+        **tier_summary(metrics),
     }
+
+
+def tier_summary(metrics: MetricsCollector) -> Dict[str, Any]:
+    """Per-service-tier metrics, as ``tier_<name>_<metric>`` keys; empty without tiers."""
+    out: Dict[str, Any] = {}
+    for tier, waits in sorted(metrics.tier_wait_times.items()):
+        prefix = f"tier_{tier}_"
+        out[prefix + "jobs"] = len(waits)
+        out[prefix + "avg_wait"] = _mean(waits)
+        out[prefix + "p95_wait"] = percentile(waits, 95)
+        out[prefix + "sla_wait_violations"] = metrics.tier_sla_wait_violations.get(tier, 0)
+        out[prefix + "preemptions"] = metrics.tier_preemptions.get(tier, 0)
+        out[prefix + "billed_cost"] = metrics.tier_cost.get(tier, 0.0)
+    return out
 
 
 def run_one(
