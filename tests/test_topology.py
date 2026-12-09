@@ -248,3 +248,43 @@ def test_engine_refuses_placement_on_a_node_without_room():
     assert sched.blocked == ["second"]
     # Blocked at t=1, the job is retried at the next event (t=5)
     assert f["second"].start_time == pytest.approx(5.0)
+
+
+# -------------------------------------------------------------------------
+# Cost
+# -------------------------------------------------------------------------
+
+def test_jobs_are_billed_at_their_gpu_type_price():
+    cluster = _mixed_cluster()  # H100 x2 (price 1.8, speed 2), L4 x2 (price 0.25)
+    jobs = [Job("h", 0.0, 10.0, gpus_required=2, tenant_id="t0", allowed_gpu_types=("H100",)),
+            Job("l", 0.0, 3.5, gpus_required=1, tenant_id="t1", allowed_gpu_types=("L4",))]
+    f, m = _run(jobs, FIFOScheduler(), cluster)
+    assert m.job_cost["h"] == pytest.approx(5.0 * 2 * 1.8)
+    assert m.job_cost["l"] == pytest.approx(10.0 * 1 * 0.25)
+    assert m.tenant_cost == pytest.approx({"t0": 18.0, "t1": 2.5})
+    assert m.billed_cost == pytest.approx(20.5)
+    # The fleet costs 2*1.8 + 2*0.25 per time unit for the 10 units the run lasts
+    assert m.capacity_cost == pytest.approx(10.0 * (3.6 + 0.5))
+    assert m.work_done == pytest.approx(10.0 * 2 + 3.5)
+    assert m.cost_per_work() == pytest.approx(41.0 / 23.5)
+
+
+def test_preempted_job_is_billed_for_every_segment():
+    cluster = GPUCluster.from_spec([{"type": "H100", "gpus_per_node": 1}])
+    jobs = [Job("low", 0.0, 10.0, priority=0), Job("high", 2.0, 1.0, priority=5)]
+    _, m = _run(jobs, PriorityScheduler(preemptive=True), cluster,
+                preemption_mode="kill", restart_overhead=1.0)
+    # low: 2 units run then killed, 1 unit overhead + 5 units to redo 10 of work
+    assert m.job_cost["low"] == pytest.approx((2.0 + 1.0 + 5.0) * 1.8)
+    assert m.finished_job_costs and len(m.finished_job_costs) == 2
+
+
+def test_running_jobs_are_billed_up_to_a_cutoff():
+    jobs = [Job("long", 0.0, 100.0, gpus_required=2)]
+    metrics = MetricsCollector()
+    SimEngine().run(jobs=jobs, cluster=GPUCluster(total_gpus=4), scheduler=FIFOScheduler(),
+                    metrics=metrics, end_time=30.0)
+    assert metrics.job_cost["long"] == pytest.approx(60.0)
+    assert metrics.capacity_cost == pytest.approx(4 * 30.0)
+    assert metrics.cost_per_work() is None  # nothing finished
+    assert metrics.finished_job_costs == []

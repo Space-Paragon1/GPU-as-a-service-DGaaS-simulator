@@ -165,6 +165,47 @@ def make_plots(df: pd.DataFrame, schedulers: List[str], outdir: str) -> None:
         fig.savefig(fig_path, dpi=160, bbox_inches="tight")
         plt.close(fig)
         console.print(f"  [green]Wrote[/green] {fig_path}")
+    make_cost_tradeoff_plot(df, schedulers, outdir)
+
+
+def make_cost_tradeoff_plot(df: pd.DataFrame, schedulers: List[str], outdir: str) -> None:
+    """
+    Fleet cost per unit of work against average wait, one line per scheduler
+    through the load points. For a fixed demand, a higher load means a smaller
+    cluster: cheaper per unit of work, but jobs wait longer. A scheduler whose
+    line sits lower keeps waits down at the same cost.
+    """
+    fig, ax = plt.subplots(figsize=(8, 5))
+    for sch in schedulers:
+        sub = (
+            df[df["scheduler"] == sch]
+            .groupby("load")[["cost_per_work", "avg_wait"]]
+            .mean()
+            .reset_index()
+            .sort_values("load")
+        )
+        if sub.empty:
+            continue
+        ax.plot(sub["cost_per_work"], sub["avg_wait"], marker="o", linewidth=2, markersize=7,
+                label=SCHEDULER_LABELS.get(sch, sch), color=COLORS.get(sch))
+    if not df.empty:
+        # Label each load point once, on the first scheduler's line
+        first = df[df["scheduler"] == schedulers[0]].groupby("load")[
+            ["cost_per_work", "avg_wait"]].mean()
+        for load, row in first.iterrows():
+            ax.annotate(f"ρ={load:.2f}", (row["cost_per_work"], row["avg_wait"]),
+                        textcoords="offset points", xytext=(6, 6), fontsize=9, alpha=0.7)
+    ax.set_xlabel("Fleet cost per unit of work delivered (lower = cheaper)", fontsize=12)
+    ax.set_ylabel("Average Wait Time (time units)", fontsize=12)
+    ax.set_title("Cost vs Wait: higher load is cheaper but slower", fontsize=14,
+                 fontweight="bold")
+    ax.legend(framealpha=0.9)
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    fig_path = os.path.join(outdir, "cost_tradeoff.png")
+    fig.savefig(fig_path, dpi=160, bbox_inches="tight")
+    plt.close(fig)
+    console.print(f"  [green]Wrote[/green] {fig_path}")
 
 
 # ---------------------------------------------------------------------------

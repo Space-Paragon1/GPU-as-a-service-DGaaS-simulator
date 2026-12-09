@@ -61,6 +61,9 @@ def test_dashboard_cluster_controls():
     next(s for s in at.selectbox if s.label == "Placement policy").select("worst_fit").run()
     at.button[0].click().run()
     assert not at.exception, at.exception
-    assert any("3 nodes × 2 GPUs" in c.value for c in at.caption)
+    next(s for s in at.selectbox if s.label == "GPU type").select("H100").run()
+    at.button[0].click().run()
+    assert not at.exception, at.exception
+    assert any("3 nodes × 2 H100 GPUs" in c.value for c in at.caption)
     at.radio[0].set_value("Node").run()
     assert not at.exception, at.exception

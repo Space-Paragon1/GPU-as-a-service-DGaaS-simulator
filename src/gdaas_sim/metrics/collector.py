@@ -99,9 +99,23 @@ class MetricsCollector:
     _tenant_waiting: Dict[str, int] = field(default_factory=dict)
     _segment_start: Dict[str, float] = field(default_factory=dict)  # job_id -> run start
 
+    # Cost. A job is billed for the GPU-time it holds (restart overhead and
+    # progress lost to preemption included) at its GPU type's price per GPU per
+    # time unit. capacity_cost is what the whole fleet costs over the run,
+    # busy or idle; work_done is the reference GPU-time of finished jobs.
+    billed_cost: float = 0.0
+    capacity_cost: float = 0.0
+    work_done: float = 0.0
+    job_cost: Dict[str, float] = field(default_factory=dict)
+    finished_job_costs: List[float] = field(default_factory=list)
+    tenant_cost: Dict[str, float] = field(default_factory=dict)
+    _prices: Dict[str, float] = field(default_factory=dict)  # gpu type -> price
+
     def on_run_start(self, cluster) -> None:
         """Called by the engine before the first event."""
         self.total_gpus = cluster.total_gpus
+        gpu_types = getattr(cluster, "gpu_types", {})
+        self._prices = {name: t.price for name, t in gpu_types.items()}
 
     def _record_interval(self, now: float) -> None:
         """Integrate GPU usage (and the fair-share gap) over [last_time, now]."""
@@ -155,13 +169,20 @@ class MetricsCollector:
         self._segment_start[job.job_id] = now
 
     def _close_segment(self, job, now: float) -> None:
-        """Add the GPU-time of the run segment ending now to the job's tenant."""
+        """Add the GPU-time and cost of the run segment ending now to the job's tenant."""
         start = self._segment_start.pop(job.job_id, job.start_time)
         if start is not None:
-            self.tenant_gpu_time[job.tenant_id] = (
-                self.tenant_gpu_time.get(job.tenant_id, 0.0)
-                + (now - start) * job.gpus_required
-            )
+            gpu_time = (now - start) * job.gpus_required
+            tenant = job.tenant_id
+            self.tenant_gpu_time[tenant] = self.tenant_gpu_time.get(tenant, 0.0) + gpu_time
+            cost = gpu_time * self.price_of(job)
+            self.billed_cost += cost
+            self.job_cost[job.job_id] = self.job_cost.get(job.job_id, 0.0) + cost
+            self.tenant_cost[tenant] = self.tenant_cost.get(tenant, 0.0) + cost
+
+    def price_of(self, job) -> float:
+        """Price per GPU per time unit for ``job`` on the GPU type it is running on."""
+        return self._prices.get(getattr(job, "gpu_type", None), 1.0)
 
     def on_job_preempt(self, job, now: float) -> None:
         """A running job was evicted and goes back to waiting."""
@@ -206,15 +227,37 @@ class MetricsCollector:
             self.slowdowns.append(slowdown)
             self.tenant_slowdowns.setdefault(tenant, []).append(slowdown)
 
+        self.work_done += job.duration * job.gpus_required
         self._close_segment(job, now)
+        self.finished_job_costs.append(self.job_cost.get(job.job_id, 0.0))
 
     def finalize(self, now: float, cluster, unfinished: Sequence = ()) -> None:
-        """Close the utilization integral at ``now`` and record unfinished jobs."""
+        """
+        Close the utilization integral at ``now``, bill jobs still running,
+        and record unfinished jobs.
+        """
         self._record_interval(now)
         for job in unfinished:
             self.jobs_unfinished += 1
             started = job.start_time if job.start_time is not None else now
             self.unfinished_waits.append(started - job.arrival_time)
+            if job.job_id in self._segment_start:
+                self._close_segment(job, now)
+        nodes = getattr(cluster, "nodes", None)
+        if nodes is not None:
+            rate = sum(n.gpus * cluster.gpu_types[n.gpu_type].price for n in nodes)
+        else:
+            rate = float(cluster.total_gpus)
+        self.capacity_cost = rate * now
+
+    def cost_per_work(self) -> Optional[float]:
+        """
+        Fleet cost per unit of work delivered: capacity_cost / work_done.
+
+        With every GPU at price 1.0 and speed 1.0 this is 1 / utilization of
+        finished work; idle GPUs and wasted GPU-time push it up. Lower is better.
+        """
+        return self.capacity_cost / self.work_done if self.work_done > 0 else None
 
     def snapshot_utilization(self, now: float, cluster) -> float:
         """Return GPU utilization over [0, now] as a fraction in [0, 1]."""

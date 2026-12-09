@@ -122,6 +122,10 @@ def summarize(metrics: MetricsCollector, total_gpus: int, sim_end: float) -> Dic
         "preemptions":             metrics.preemptions,
         "wasted_gpu_time":         metrics.wasted_gpu_time,
         "jain_gpu_time":           metrics.jain_fairness(),
+        "billed_cost":             metrics.billed_cost,
+        "capacity_cost":           metrics.capacity_cost,
+        "cost_per_work":           metrics.cost_per_work(),
+        "avg_job_cost":            _mean(metrics.finished_job_costs),
     }
 
 

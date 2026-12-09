@@ -19,7 +19,7 @@ SUMMARY_KEYS = {
     "avg_wait", "p50_wait", "p95_wait", "p99_wait", "max_wait", "avg_turnaround",
     "avg_slowdown", "p95_slowdown", "sla_wait_violations", "sla_deadline_violations",
     "jain_slowdown", "jain_gpu_time", "fair_share_gap", "preemptions", "wasted_gpu_time",
-    "useful_utilization",
+    "useful_utilization", "billed_cost", "capacity_cost", "cost_per_work", "avg_job_cost",
 }
 
 
@@ -95,6 +95,7 @@ def test_cli_end_to_end(tmp_path):
     assert set(df["scheduler"]) == {"fifo", "backfill"}
     assert sorted(df["load"].round(6).unique()) == [0.6, 0.9]
     assert (outdir / "avg_slowdown.png").exists()
+    assert (outdir / "cost_tradeoff.png").exists()
 
 
 def test_cli_bad_config_exits_with_error(tmp_path):

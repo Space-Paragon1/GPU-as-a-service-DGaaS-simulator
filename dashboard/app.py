@@ -25,7 +25,7 @@ st.set_page_config(
 
 import plotly.express as px
 
-from gdaas_sim.cluster.cluster import build_cluster
+from gdaas_sim.cluster.cluster import GPU_TYPES, build_cluster
 from gdaas_sim.runner import SCHEDULER_LABELS, SCHEDULERS, run_one
 from gdaas_sim.workloads.synthetic import WorkloadConfig
 
@@ -52,8 +52,8 @@ PLACEMENT_LABELS = {
 }
 
 
-def cluster_spec(nodes: int, gpus_per_node: int, placement: str) -> dict:
-    return {"nodes": [{"nodes": nodes, "gpus_per_node": gpus_per_node}],
+def cluster_spec(nodes: int, gpus_per_node: int, placement: str, gpu_type: str) -> dict:
+    return {"nodes": [{"type": gpu_type, "nodes": nodes, "gpus_per_node": gpus_per_node}],
             "placement": placement}
 
 
@@ -71,12 +71,13 @@ def run_simulation(
     nodes: int,
     gpus_per_node: int,
     placement: str,
+    gpu_type: str,
     n_jobs: int,
     load: float,
     n_tenants: int,
     seed: int,
 ) -> dict:
-    spec = cluster_spec(nodes, gpus_per_node, placement)
+    spec = cluster_spec(nodes, gpus_per_node, placement, gpu_type)
     workload = WorkloadConfig(n_jobs=n_jobs, n_tenants=n_tenants, seed=seed,
                               gpu_req_choices=gpu_choices(gpus_per_node))
     capacity = build_cluster(spec=spec).effective_gpus
@@ -110,6 +111,7 @@ def run_simulation(
             "mean_wait":     sum(waits) / len(waits) if waits else 0.0,
             "mean_slowdown": sum(slowdowns) / len(slowdowns),
             "gpu_time":      m.tenant_gpu_time.get(tenant, 0.0),
+            "bill":          m.tenant_cost.get(tenant, 0.0),
         })
 
     return {
@@ -137,6 +139,15 @@ with st.sidebar:
         help="Which node a job goes to when several have room. A job's GPUs must "
              "all be on one node, so packing nodes leaves room for wide jobs.",
     )
+    gpu_type = st.selectbox(
+        "GPU type", list(GPU_TYPES),
+        format_func=lambda t: (
+            f"{'Reference GPU' if t == 'gpu' else t} "
+            f"(speed {GPU_TYPES[t].speed:g}x, {GPU_TYPES[t].price:g}/GPU-unit)"
+        ),
+        help="Speed scales how fast jobs run (durations are on a speed-1.0 GPU); "
+             "price is the cost per GPU per time unit. Figures are illustrative.",
+    )
     st.caption(f"= {total_gpus} GPUs. Each job runs on a single node.")
 
     st.subheader("Workload")
@@ -148,7 +159,7 @@ with st.sidebar:
              "Above 1.0 the queue grows without bound.",
     )
     rate = WorkloadConfig(gpu_req_choices=gpu_choices(gpus_per_node)).with_load(
-        load, total_gpus
+        load, total_gpus * GPU_TYPES[gpu_type].speed
     ).arrival_rate
     st.caption(f"= {rate:.3f} jobs per time unit")
     if load > 1.0:
@@ -169,7 +180,8 @@ with st.sidebar:
         # widget (e.g. the Gantt selector) triggers a rerun
         st.session_state["run_params"] = dict(
             schedulers=list(selected), nodes=nodes, gpus_per_node=gpus_per_node,
-            placement=placement, n_jobs=n_jobs, load=load, n_tenants=n_tenants,
+            placement=placement, gpu_type=gpu_type, n_jobs=n_jobs, load=load,
+            n_tenants=n_tenants,
             seed=int(seed),
         )
 
@@ -211,12 +223,13 @@ for i, key in enumerate(params["schedulers"]):
     )
     results.append(run_simulation(
         key, params["nodes"], params["gpus_per_node"], params["placement"],
-        params["n_jobs"], params["load"], params["n_tenants"], params["seed"],
+        params["gpu_type"], params["n_jobs"], params["load"], params["n_tenants"], params["seed"],
     ))
 prog.empty()
 
 st.caption(
-    f"{params['nodes']} nodes × {params['gpus_per_node']} GPUs · "
+    f"{params['nodes']} nodes × {params['gpus_per_node']} "
+    f"{'GPUs' if params['gpu_type'] == 'gpu' else params['gpu_type'] + ' GPUs'} · "
     f"{params['placement'].replace('_', ' ')} · {params['n_jobs']} jobs · "
     f"load ρ = {params['load']:.2f} · {params['n_tenants']} tenants · seed {params['seed']}"
 )
@@ -237,6 +250,8 @@ df_results = pd.DataFrame([
         "Fair-Share Gap":  r["summary"]["fair_share_gap"],
         "Preemptions":     r["summary"]["preemptions"],
         "Useful Util.":    r["summary"]["useful_utilization"],
+        "Billed Cost":     r["summary"]["billed_cost"],
+        "Cost / Work":     r["summary"]["cost_per_work"],
         "Jobs Finished":   r["summary"]["jobs_finished"],
         "Sim End Time":    r["summary"]["sim_end_time"],
     }
@@ -399,11 +414,12 @@ with tab_fairness:
         )
         st.plotly_chart(fig, width="stretch")
 
-    st.subheader("Per-Tenant GPU Time")
+    st.subheader("Per-Tenant Bill")
     st.caption(
-        "Once every job has finished, each tenant's total GPU time is fixed by the "
-        "workload, so these shares are the same for every scheduler. They show "
-        "demand, not fairness."
+        "Each tenant pays for the GPU-time its jobs hold, at the GPU type's price, "
+        "including restart overhead and work redone after preemption. Without "
+        "preemption these shares follow the workload and are the same for every "
+        "scheduler, so they show demand, not fairness."
     )
     cols = st.columns(min(len(results), 4))
     for col, r in zip(cols, results):
@@ -411,7 +427,7 @@ with tab_fairness:
             tdf = r["tenant_df"]
             if not tdf.empty:
                 fig = px.pie(
-                    tdf, names="tenant_id", values="gpu_time",
+                    tdf, names="tenant_id", values="bill",
                     title=r["label"],
                     color_discrete_sequence=px.colors.qualitative.Set2,
                 )
