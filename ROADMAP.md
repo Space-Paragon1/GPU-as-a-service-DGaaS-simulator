@@ -1,6 +1,6 @@
 # GDaaS Simulator Roadmap
 
-Plan for taking the simulator from v0.2.0 to a finished v1.0. Last updated 2026-12-06.
+Plan for taking the simulator from v0.2.0 to a finished v1.0. Last updated 2026-12-09; the package is now v0.5.0 (Phases 0–3).
 
 ## Where things stand
 
