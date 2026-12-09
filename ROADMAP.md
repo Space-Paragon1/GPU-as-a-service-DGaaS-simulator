@@ -18,7 +18,8 @@ Measured on 16 GPUs, 800 jobs, seed 1, unless noted.
 
 **Status (2026-12-09):** Phases 0 and 1 (merged in PR #1) fixed #1–#6, #11, #12 and #14. Phase 2
 (PR #2) fixed #7, #8, #9 and #10. #13 is fixed apart from per-run output directories (Phase 4).
-Phase 3, the service layer, is done apart from the MIG stretch goal. The test suite has 348 tests
+Phase 3, the service layer, is done apart from the MIG stretch goal. Phase 4 is in progress: arrival
+patterns are done. The test suite has 348 tests
 at 99% coverage.
 
 | # | Problem | Evidence | Where |
@@ -109,7 +110,7 @@ These features make it a GPU-as-a-Service simulator rather than a generic batch 
 ### Phase 4: Workloads & experiments (v0.6.0)
 
 - [ ] **M** Trace replay: a CSV loader with column mapping. Validate it against a public GPU trace such as Microsoft Philly or Alibaba PAI (`cluster-trace-gpu-v2020`)
-- [ ] **M** Realistic synthetic patterns: bursty/diurnal arrivals. *(The skewed tenant mix, `WorkloadConfig.tenant_mix`, was done in Phase 2.)*
+- [x] **M** Realistic synthetic patterns: bursty/diurnal arrivals (`WorkloadConfig.arrival_pattern`). *The skewed tenant mix, `WorkloadConfig.tenant_mix`, was done in Phase 2. Every pattern keeps the mean rate, so load is comparable: at load 0.8, FIFO's average wait goes from 5.1 (Poisson) to 13.8 (diurnal) and 32.2 (bursty).*
 - [ ] **M** Full YAML config covering workload, cluster and scheduler params. Write each run to its own output directory with a snapshot of its config, for reproducibility (#13)
 - [ ] **S** Run sweeps in parallel (`concurrent.futures`)
 - [ ] **S** Plot means with 95% confidence intervals across seeds, and default to ≥5 seeds
