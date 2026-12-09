@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from collections import deque
-from typing import Deque, Dict, Optional, Tuple
+from typing import Deque, Dict, Optional, Tuple, Union
 
 from gdaas_sim.scheduler.base import SchedulerBase
 from gdaas_sim.sim.engine import Job
+
+_NO_NODE = object()  # sentinel: no node can take the job
 
 
 class EASYBackfillScheduler(SchedulerBase):
@@ -39,6 +41,10 @@ class EASYBackfillScheduler(SchedulerBase):
            the pivot won't need those GPUs).
     d) If no candidate qualifies → return None (stall).
 
+    On a multi-node cluster the reservation is on the single node where the
+    pivot can start soonest. A backfilled job may use any other node freely;
+    on the reserved node the two rules above apply.
+
     Only runtime *estimates* (``Job.runtime_estimate``) are used for planning,
     as a real scheduler only knows the time users requested. With exact
     estimates the pivot is never delayed past its reservation; with
@@ -52,8 +58,8 @@ class EASYBackfillScheduler(SchedulerBase):
 
     def __init__(self):
         self._queue: Deque[Job] = deque()
-        # job_id -> (estimated_finish_time, gpus_required) for running jobs
-        self._running: Dict[str, Tuple[float, int]] = {}
+        # job_id -> (estimated_finish_time, gpus_required, node_id) for running jobs
+        self._running: Dict[str, Tuple[float, int, Optional[str]]] = {}
 
     # ------------------------------------------------------------------
     # SchedulerBase hooks
@@ -64,39 +70,37 @@ class EASYBackfillScheduler(SchedulerBase):
 
     def on_job_start(self, job: Job, now: float) -> None:
         """Record a newly started job so we can plan future GPU availability."""
-        self._running[job.job_id] = (now + job.runtime_estimate, job.gpus_required)
+        node_id = job.node_id if self.cluster is not None else None
+        self._running[job.job_id] = (
+            now + job.runtime_estimate / self._speed(node_id), job.gpus_required, node_id,
+        )
 
     def on_job_finish(self, job: Job, now: float) -> None:
         """Remove a completed job from the running set."""
         self._running.pop(job.job_id, None)
 
-    def pick_next(self, now: float, available_gpus: int) -> Optional[Job]:
+    def pick_next(self, now: float, available_gpus: int) -> Union[Job, Tuple[Job, str], None]:
         if not self._queue:
             return None
 
         pivot = self._queue[0]
 
         # Case A: pivot fits right now → dispatch it
-        if pivot.gpus_required <= available_gpus:
+        if self.fits(pivot, available_gpus):
             self._queue.popleft()
             return pivot
 
         # Case B: pivot cannot run → reserve GPUs for it and backfill around it
-        shadow_time, extra_gpus = self._compute_reservation(
-            now=now,
-            available_gpus=available_gpus,
-            pivot_gpus=pivot.gpus_required,
-        )
+        res_node, shadow_time, extra_gpus = self._reserve(now, available_gpus, pivot)
 
         for i in range(1, len(self._queue)):
             candidate = self._queue[i]
-            if candidate.gpus_required > available_gpus:
-                continue
-            finishes_before_shadow = now + candidate.runtime_estimate <= shadow_time
-            uses_only_extra_gpus = candidate.gpus_required <= extra_gpus
-            if finishes_before_shadow or uses_only_extra_gpus:
+            node_id = self._backfill_node(
+                now, available_gpus, candidate, res_node, shadow_time, extra_gpus
+            )
+            if node_id is not _NO_NODE:
                 del self._queue[i]  # O(n) deque deletion — acceptable at this scale
-                return candidate
+                return candidate if node_id is None else (candidate, node_id)
 
         return None  # nothing can run without delaying the pivot
 
@@ -104,18 +108,70 @@ class EASYBackfillScheduler(SchedulerBase):
     # Internal helpers
     # ------------------------------------------------------------------
 
+    def _speed(self, node_id: Optional[str]) -> float:
+        return 1.0 if node_id is None else self.cluster.speed(node_id)
+
+    def _backfill_node(
+        self,
+        now: float,
+        available_gpus: int,
+        job: Job,
+        res_node: Optional[str],
+        shadow_time: float,
+        extra_gpus: int,
+    ):
+        """
+        The node ``job`` can backfill onto without delaying the pivot, or
+        ``_NO_NODE``. Without a bound cluster the single pool is node ``None``.
+        """
+        if self.cluster is None:
+            nodes = [None] if job.gpus_required <= available_gpus else []
+        else:
+            nodes = [n.node_id for n in self.cluster.candidate_nodes(job)]
+        for node_id in nodes:
+            if node_id != res_node:
+                return node_id  # the pivot isn't waiting for this node
+            if now + job.runtime_estimate / self._speed(node_id) <= shadow_time:
+                return node_id  # done before the pivot needs the GPUs
+            if job.gpus_required <= extra_gpus:
+                return node_id  # only uses GPUs the pivot won't need
+        return _NO_NODE
+
+    def _reserve(
+        self, now: float, available_gpus: int, pivot: Job
+    ) -> Tuple[Optional[str], float, int]:
+        """
+        Return ``(node_id, shadow_time, extra_gpus)``: the node where the pivot
+        can start soonest, when, and the GPUs left over there once it starts.
+        """
+        if self.cluster is None:
+            shadow, extra = self._compute_reservation(now, available_gpus, pivot.gpus_required)
+            return None, shadow, extra
+        best: Tuple[Optional[str], float, int] = (None, float("inf"), 0)
+        for node in self.cluster.nodes:
+            if not self.cluster.allows(pivot, node) or node.gpus < pivot.gpus_required:
+                continue
+            shadow, extra = self._compute_reservation(
+                now, node.free, pivot.gpus_required, node_id=node.node_id
+            )
+            if shadow < best[1]:
+                best = (node.node_id, shadow, extra)
+        return best
+
     def _compute_reservation(
-        self, now: float, available_gpus: int, pivot_gpus: int
+        self, now: float, available_gpus: int, pivot_gpus: int, node_id: Optional[str] = None
     ) -> Tuple[float, int]:
         """
-        Return ``(shadow_time, extra_gpus)`` for a pivot needing ``pivot_gpus``.
+        Return ``(shadow_time, extra_gpus)`` for a pivot needing ``pivot_gpus``
+        on ``node_id`` (the whole pool when None), which has ``available_gpus``
+        free now.
 
-        Walk running jobs in estimated-finish order, accumulating the GPUs they
-        release, until at least ``pivot_gpus`` are free. Jobs ending at that same
-        moment also count towards the GPUs free at shadow_time.
+        Walk the jobs running there in estimated-finish order, accumulating the
+        GPUs they release, until at least ``pivot_gpus`` are free. Jobs ending
+        at that same moment also count towards the GPUs free at shadow_time.
         """
         free = available_gpus
-        ends = sorted(self._running.values())
+        ends = sorted((f, g) for f, g, n in self._running.values() if n == node_id)
         for i, (finish_time, gpus) in enumerate(ends):
             free += gpus
             if free >= pivot_gpus:
@@ -126,6 +182,6 @@ class EASYBackfillScheduler(SchedulerBase):
                 # A job running past its estimate is treated as ending now
                 return max(finish_time, now), free - pivot_gpus
         # Not enough GPUs even after every running job ends. The engine rejects
-        # jobs larger than the cluster, so this only happens if the scheduler
-        # is used on its own.
+        # jobs that could never be placed, so this only happens if the
+        # scheduler is used on its own.
         return float("inf"), 0

@@ -148,10 +148,10 @@ def test_utilization_correct_integration():
     j.start_time = 0.0
     j.finish_time = 10.0
 
-    cluster.allocate(2)
+    cluster.allocate(j)
     mc.on_job_start(j, now=0.0)
 
-    cluster.release(2)
+    cluster.release(j)
     mc.on_job_finish(j, now=10.0)
 
     mc.finalize(now=10.0, cluster=cluster)

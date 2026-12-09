@@ -14,7 +14,7 @@ class RoundRobinScheduler(SchedulerBase):
     Each dispatch cycle gives the next tenant in rotation one job slot.
     Tenants are ordered by their first job arrival; new tenants are appended
     to the end of the rotation.  A tenant is skipped if its head-of-queue job
-    does not fit in the currently available GPUs.
+    cannot start on the cluster right now.
 
     This enforces equal turn-taking across tenants without the starvation risk
     of strict fair-share: every tenant gets at most one job dispatched before
@@ -42,7 +42,7 @@ class RoundRobinScheduler(SchedulerBase):
             idx = (self._turn + offset) % n
             tenant = self._order[idx]
             q = self._queues[tenant]
-            if q and q[0].gpus_required <= available_gpus:
+            if q and self.fits(q[0], available_gpus):
                 job = q.popleft()
                 # Advance turn so the NEXT call starts from the tenant after this one
                 self._turn = (idx + 1) % n

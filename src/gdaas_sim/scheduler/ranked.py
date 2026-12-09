@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import heapq
 from abc import abstractmethod
-from typing import Any, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from gdaas_sim.scheduler.base import SchedulerBase
 from gdaas_sim.sim.engine import Job
@@ -23,7 +23,9 @@ class RankedScheduler(SchedulerBase):
 
     With ``preemptive=True``, when the next job to serve doesn't fit, running
     jobs ranked strictly lower are evicted (lowest-ranked first) if that frees
-    enough GPUs for it to start now. Evicted jobs rejoin the queue.
+    enough GPUs for it to start now. On a multi-node cluster the victims all
+    come from one node the job can use, chosen to free the fewest GPUs.
+    Evicted jobs rejoin the queue.
 
     Subclasses only define ``rank_key``.
     """
@@ -66,7 +68,7 @@ class RankedScheduler(SchedulerBase):
         starving = self._oldest_starving(now)
         if starving is not None:
             _, seq, job = starving
-            if job.gpus_required > available_gpus:
+            if not self.fits(job, available_gpus):
                 return None  # hold the free GPUs for it
             heapq.heappop(self._by_age)
             self._live.discard(seq)
@@ -81,7 +83,7 @@ class RankedScheduler(SchedulerBase):
             _, seq, job = entry
             if seq not in self._live:
                 continue  # already dispatched via the starvation path
-            if job.gpus_required <= available_gpus:
+            if self.fits(job, available_gpus):
                 self._live.discard(seq)
                 chosen = job
                 break
@@ -98,7 +100,7 @@ class RankedScheduler(SchedulerBase):
         if not self.preemptive:
             return []
         target = self._next_to_serve(now)
-        if target is None or target.gpus_required <= available_gpus:
+        if target is None or self.fits(target, available_gpus):
             return []
 
         target_key = self.rank_key(target)
@@ -109,8 +111,31 @@ class RankedScheduler(SchedulerBase):
             reverse=True,
         )
 
+        if self.cluster is None:
+            return self._victims_for(target, available_gpus, candidates)
+
+        # Free GPUs on a single node the target can use, picking the node where
+        # that evicts the fewest GPUs
+        on_node: Dict[str, List[Job]] = {}
+        for r in candidates:
+            on_node.setdefault(self.cluster.node_of(r.job_id), []).append(r)
+        best: List[Job] = []
+        best_cost: Optional[int] = None
+        for node in self.cluster.nodes:
+            if not self.cluster.allows(target, node) or node.gpus < target.gpus_required:
+                continue
+            victims = self._victims_for(target, node.free, on_node.get(node.node_id, []))
+            if not victims:
+                continue
+            cost = sum(v.gpus_required for v in victims)
+            if best_cost is None or cost < best_cost:
+                best, best_cost = victims, cost
+        return best
+
+    @staticmethod
+    def _victims_for(target: Job, free: int, candidates: Sequence[Job]) -> List[Job]:
+        """Take candidates in order until ``target`` fits; [] if it never does."""
         victims: List[Job] = []
-        free = available_gpus
         for r in candidates:
             if free >= target.gpus_required:
                 break

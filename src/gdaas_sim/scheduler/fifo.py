@@ -19,7 +19,7 @@ class FIFOScheduler(SchedulerBase):
             return None
 
         # FIFO but only dispatch if runnable with available GPUs
-        if self.q[0].gpus_required <= available_gpus:
+        if self.fits(self.q[0], available_gpus):
             return self.q.popleft()
 
         return None
