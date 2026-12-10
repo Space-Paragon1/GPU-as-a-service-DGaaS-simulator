@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import partial
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Union
 
 import numpy as np
 
@@ -24,7 +24,11 @@ from gdaas_sim.scheduler.priority import PriorityScheduler
 from gdaas_sim.scheduler.round_robin import RoundRobinScheduler
 from gdaas_sim.scheduler.sjf import SJFScheduler
 from gdaas_sim.sim.engine import Job, SimEngine
-from gdaas_sim.workloads.synthetic import WorkloadConfig, generate_synthetic
+from gdaas_sim.workloads.synthetic import WorkloadConfig
+from gdaas_sim.workloads.trace import TraceWorkload
+
+# Anything with generate(), offered_load(), mean_rate and seed
+Workload = Union[WorkloadConfig, TraceWorkload]
 
 # name -> callable that builds the scheduler (a class, or a class with preset arguments)
 SCHEDULERS: Dict[str, Callable[..., SchedulerBase]] = {
@@ -58,7 +62,7 @@ class RunResult:
 
     scheduler: str
     total_gpus: int
-    workload: WorkloadConfig
+    workload: Workload
     jobs: List[Job]
     metrics: MetricsCollector
     sim_end: float
@@ -147,7 +151,7 @@ def tier_summary(metrics: MetricsCollector) -> Dict[str, Any]:
 def run_one(
     scheduler: str,
     total_gpus: Optional[int] = None,
-    workload: Optional[WorkloadConfig] = None,
+    workload: Optional[Workload] = None,
     end_time: Optional[float] = None,
     scheduler_params: Optional[Dict[str, Any]] = None,
     engine_params: Optional[Dict[str, Any]] = None,
@@ -155,6 +159,8 @@ def run_one(
 ) -> RunResult:
     """
     Generate the workload, simulate it under ``scheduler`` and summarize the run.
+
+    ``workload`` is a synthetic ``WorkloadConfig`` or a ``TraceWorkload``.
 
     The cluster is ``total_gpus`` GPUs on one node, or described by ``cluster``
     (node groups, GPU types, placement; see ``gdaas_sim.cluster.build_cluster``).
@@ -166,7 +172,7 @@ def run_one(
     gpu_cluster = build_cluster(total_gpus, cluster)
     total_gpus = gpu_cluster.total_gpus
     sched = make_scheduler(scheduler, **(scheduler_params or {}))
-    jobs = generate_synthetic(workload)
+    jobs = workload.generate()
     # Fair-share entitlements use the scheduler's tenant weights, if it has any
     metrics = MetricsCollector(tenant_weights=getattr(sched, "weights", None) or None)
     engine = SimEngine(**(engine_params or {}))
@@ -178,9 +184,9 @@ def run_one(
         "scheduler_label": SCHEDULER_LABELS[scheduler],
         "seed":            workload.seed,
         "load":            workload.offered_load(gpu_cluster.effective_gpus),
-        "arrival_rate":    workload.arrival_rate,
+        "arrival_rate":    workload.mean_rate,
         "total_gpus":      total_gpus,
-        "n_jobs":          workload.n_jobs,
+        "n_jobs":          len(jobs),
     }
     summary.update(summarize(metrics, total_gpus, engine.time))
 

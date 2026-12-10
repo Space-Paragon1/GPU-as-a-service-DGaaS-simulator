@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
@@ -143,6 +143,23 @@ class WorkloadConfig:
             raise ValueError(f"load must be > 0, got {load}")
         rate = load * total_gpus / self.mean_gpu_demand
         return replace(self, arrival_rate=rate)
+
+    @property
+    def mean_rate(self) -> float:
+        """Mean jobs per time unit (the same interface as TraceWorkload)."""
+        return self.arrival_rate
+
+    def requirements(self) -> Set[Tuple[int, Tuple[str, ...]]]:
+        """Every (GPUs, accepted GPU types) pair a job can have; () means any type."""
+        return {(int(g), types) for g in self.gpu_req_choices
+                for types in (self.gpu_type_choices or ((),))}
+
+    def describe(self) -> str:
+        return f"synthetic, {self.arrival_pattern} arrivals"
+
+    def generate(self) -> List[Job]:
+        """The jobs for one run (see generate_synthetic)."""
+        return generate_synthetic(self)
 
 
 def generate_synthetic(cfg: WorkloadConfig) -> List[Job]:

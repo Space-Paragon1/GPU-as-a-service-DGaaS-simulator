@@ -11,7 +11,7 @@ __all__ = [
     "EDFScheduler", "PriorityScheduler", "RoundRobinScheduler",
     "EASYBackfillScheduler",
     "MetricsCollector",
-    "WorkloadConfig", "generate_synthetic",
+    "WorkloadConfig", "generate_synthetic", "TraceWorkload", "load_trace",
     "ExperimentConfig",
     "SCHEDULERS", "RunResult", "run_one", "summarize",
 ]
@@ -29,3 +29,4 @@ from gdaas_sim.scheduler.round_robin import RoundRobinScheduler
 from gdaas_sim.scheduler.sjf import SJFScheduler
 from gdaas_sim.sim.engine import Event, Job, SimEngine, SimulationStallError
 from gdaas_sim.workloads.synthetic import WorkloadConfig, generate_synthetic
+from gdaas_sim.workloads.trace import TraceWorkload, load_trace
