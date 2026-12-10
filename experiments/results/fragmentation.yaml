@@ -1,0 +1,15 @@
+# The same 16 GPUs as one node or as four, with two placement policies.
+# Reproduce with: python experiments/reproduce.py fragmentation
+title: Splitting 16 GPUs into nodes
+base:
+  n_jobs: 2000
+  seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  loads: [0.85]
+  schedulers: [fifo, sjf, fair, backfill]
+runs:
+  1 node x 16 GPUs:
+    total_gpus: 16
+  4 nodes x 4, best fit:
+    cluster: {nodes: [{nodes: 4, gpus_per_node: 4}], placement: best_fit}
+  4 nodes x 4, worst fit:
+    cluster: {nodes: [{nodes: 4, gpus_per_node: 4}], placement: worst_fit}

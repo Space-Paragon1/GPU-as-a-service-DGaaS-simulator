@@ -1,0 +1,14 @@
+# Schedulers that plan with runtime estimates, given exact vs inflated ones.
+# Reproduce with: python experiments/reproduce.py estimates
+title: Exact vs overestimated runtimes
+base:
+  cluster: {nodes: [{nodes: 4, gpus_per_node: 4}]}
+  n_jobs: 2000
+  seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  loads: [0.9]
+  schedulers: [fifo, sjf, backfill]
+runs:
+  exact estimates:
+    workload: {estimate_factor: 1.0}
+  up to 3x over:
+    workload: {estimate_factor: 3.0}

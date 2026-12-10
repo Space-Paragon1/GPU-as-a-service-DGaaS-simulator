@@ -1,0 +1,14 @@
+# One gold, one silver and one spot tenant sharing two 8-GPU nodes.
+# Reproduce with: python experiments/reproduce.py tiers
+title: Service tiers under contention
+base:
+  cluster: {nodes: [{nodes: 2, gpus_per_node: 8}]}
+  n_jobs: 2000
+  seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  loads: [0.9]
+  schedulers: [fifo, priority, priority-preempt]
+  workload:
+    tenant_tiers: {tenant_0: gold, tenant_1: silver, tenant_2: spot}
+  engine: {restart_overhead: 0.5}
+runs:
+  gold, silver, spot: {}

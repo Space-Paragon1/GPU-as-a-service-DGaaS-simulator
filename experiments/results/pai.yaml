@@ -1,0 +1,16 @@
+# Schedulers on windows of the Alibaba PAI trace. Needs traces/pai_trace.csv,
+# built as described in experiments/config_pai.yaml; skipped without it.
+# Reproduce with: python experiments/reproduce.py pai
+title: Schedulers on the Alibaba PAI trace
+base:
+  trace:
+    path: traces/pai_trace.csv
+    time_scale: 0.0166666667
+    max_gpus: 8
+  n_jobs: 20000
+  seeds: [1, 2, 3, 4, 5]
+  loads: [0.7, 0.85, 0.95]
+  cluster: {nodes: [{nodes: 32, gpus_per_node: 8}]}
+  schedulers: [fifo, sjf, fair, backfill, priority, rr]
+runs:
+  PAI windows: {}
