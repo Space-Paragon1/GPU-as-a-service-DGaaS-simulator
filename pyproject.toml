@@ -10,6 +10,19 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
+keywords = ["gpu", "scheduling", "simulation", "discrete-event", "cluster", "multi-tenant", "hpc"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Science/Research",
+  "Intended Audience :: Education",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering",
+  "Topic :: System :: Distributed Computing",
+]
 dependencies = [
   "numpy>=1.24",
   "pandas>=2.0",
@@ -18,6 +31,14 @@ dependencies = [
   "plotly>=5.0",
   "pyyaml>=6.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator"
+Documentation = "https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/docs/methodology.md"
+Results = "https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/docs/results.md"
+Dashboard = "https://gpu-as-a-service-dgaas-simulator-8phtppzdt9e8u4ajzs4rhb.streamlit.app/"
+Changelog = "https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/CHANGELOG.md"
+Issues = "https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/issues"
 
 [project.optional-dependencies]
 dev       = ["pytest>=7.0", "pytest-cov>=4.0", "ruff>=0.4.0"]

@@ -4,6 +4,17 @@ All notable changes to this project. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-10
+
+Packaging only, for publishing to PyPI. The simulator is unchanged from 1.0.0.
+
+### Added
+- A workflow that publishes the package to PyPI when a GitHub release is published, using PyPI trusted publishing instead of a stored token.
+- Package metadata: project links (repository, docs, results, dashboard, changelog, issues), keywords and classifiers.
+
+### Changed
+- README links are absolute URLs, so they work on PyPI as well as on GitHub.
+
 ## [1.0.0] - 2026-12-10
 
 The first stable release. It completes Phase 5 of the [roadmap](ROADMAP.md): documentation, results and a deployed dashboard.
@@ -76,7 +87,8 @@ The original simulator: a heap-based event engine, seven schedulers (FIFO, SJF, 
 - Fair Share removed jobs from its queue with a linear scan.
 - GPU utilization was always reported as 0.
 
-[Unreleased]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/6a1c2e1...v1.0.0
 [0.6.0]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/201d40a...6a1c2e1
 [0.5.0]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/8396cc5...201d40a
