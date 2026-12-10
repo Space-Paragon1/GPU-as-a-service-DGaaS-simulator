@@ -127,6 +127,67 @@ The experiment CLI plots `cost_tradeoff.png`: cost per unit of work against aver
 
 ---
 
+## Workloads
+
+### Synthetic
+
+`WorkloadConfig` generates jobs with lognormal durations, GPU counts drawn from `gpu_req_choices`, tenants (optionally skewed with `tenant_mix`), interactive jobs with wait and deadline SLAs, user runtime estimates (`estimate_factor`), and accepted GPU types and service tiers (see above).
+
+`arrival_pattern` sets how arrivals spread over time. Every pattern keeps the same mean rate, so offered load is comparable:
+
+| Pattern | Arrivals | FIFO avg wait at load 0.8 |
+|---------|----------|---------------------------|
+| `poisson` (default) | Constant rate | 5.1 |
+| `diurnal` | Rate × (1 + `diurnal_amplitude` · sin(2πt / `diurnal_period`)): busy and quiet hours | 13.8 |
+| `bursty` | Bursts at `burst_factor` × the quiet rate for `burst_fraction` of the time, as when a team submits a sweep | 32.2 |
+
+### Trace replay
+
+`TraceWorkload` replays recorded jobs from a CSV with a header row. It needs `arrival_time`, `duration` and `gpus_required` columns. Optional columns are `job_id`, `tenant_id`, `priority`, `max_wait`, `deadline`, `estimated_duration`, `gpu_types` (e.g. `H100|A100`) and `tier`. Map differently named columns with `columns`:
+
+```yaml
+trace:
+  path: my_trace.csv
+  columns: {arrival_time: submit_time, duration: run_time, gpus_required: num_gpus, tenant_id: user}
+  time_scale: 0.0166667     # trace in seconds, simulate in minutes
+  max_gpus: 8               # skip jobs wider than any node
+n_jobs: 20000               # jobs per window (null = the whole trace)
+seeds: [1, 2, 3, 4, 5]      # each seed replays a different window
+loads: [0.7, 0.85, 0.95]    # omit to replay at the recorded rate
+```
+
+- **Cleaning:** rows with a missing or non-numeric arrival, duration or GPU count, a duration ≤ 0, or no GPUs are skipped and counted by reason. Fractional GPU counts (shared GPUs) round up, since the simulator allocates whole GPUs.
+- **Windows:** a trace usually holds far more jobs than one run needs. `n_jobs` sets the window size, and seed *k* replays window *k* mod the number of windows. Each window is shifted to start at time 0.
+- **Load:** without `loads` or `arrival_rates`, jobs arrive as recorded. With them, the gaps between arrivals are all scaled by one factor to reach the target offered load. That keeps the trace's own bursts and daily cycle; durations aren't changed.
+
+The CLI's `--trace my_trace.csv` replays a CSV whose columns already have these names. From Python:
+
+```python
+from gdaas_sim import TraceWorkload, run_one
+
+trace = TraceWorkload("my_trace.csv", columns={"tenant_id": "user"}, n_jobs=5000, seed=2)
+result = run_one("backfill", total_gpus=64, workload=trace.with_load(0.9, 64))
+```
+
+### Validation against the Alibaba PAI trace
+
+The loader was validated on the [Alibaba PAI GPU trace](https://github.com/alibaba/clusterdata/tree/master/cluster-trace-gpu-v2020) (`cluster-trace-gpu-v2020`): two months of a production cluster with over 6,500 GPUs on about 1,800 machines. The trace may be used for research and study, so it isn't bundled. `python -m gdaas_sim.workloads.pai` converts its job and task tables to the format above. [`experiments/config_pai.yaml`](experiments/config_pai.yaml) gives the download commands and the sweep below.
+
+- **The job mix is reproduced exactly.** The converter keeps 714,903 completed GPU jobs from 1,219 users over 68.4 days. That count and the loaded duration percentiles match an independent pass over the raw tables. Durations are very heavy-tailed: median 650 s, mean 5,411 s, p99 69,440 s (19 hours). 77.5% of jobs need at most one GPU, often a fraction of one; 7% need more than 8.
+- **The recorded load is reproduced.** The jobs offer 3,056 GPUs of demand on average, 0.47 of a 6,500-GPU cluster. Replaying all 714,903 jobs at the recorded rate on a 6,500-GPU pool takes about 27 s per scheduler. Measured utilization is 0.470, equal to the offered load, and no job waits. That is consistent with the trace, whose tables record no gap between submission and first task launch for any of these jobs. It also means the trace can check job mix and load, but not predicted waits.
+- **Real jobs separate schedulers far more than synthetic ones.** For this test, jobs wider than 8 GPUs are skipped and arrivals rescaled onto 32 nodes of 8 GPUs, using five windows of 20,000 jobs. Results at load 0.95, mean ± 95% CI over the windows:
+
+  | Scheduler | Avg wait (min) | Avg slowdown | Max wait (min) |
+  |-----------|----------------|--------------|----------------|
+  | FIFO | 873 ± 308 | 254 ± 86 | 2,036 |
+  | SJF | 34 ± 10 | 2.3 ± 0.7 | 6,560 |
+  | Fair Share | 65 ± 13 | 7.5 ± 3.7 | 6,518 |
+  | EASY Backfill | 117 ± 32 | 26 ± 10 | 1,610 |
+
+  SJF waits 25× less than FIFO here, against 3× on the default synthetic workload (13.4 ± 6.7 vs 4.0 ± 1.2 at the same load). PAI's p99 duration is 107× its median, against 6× for the synthetic lognormal, so a long job at the head of a FIFO queue blocks far more work. SJF's price is starvation: its longest wait is 4× EASY Backfill's, which keeps the lowest maximum wait. Measured utilization (0.66–0.71) is below the offered load because each window ends with its multi-day jobs draining. Compare schedulers on the same windows rather than reading utilization as absolute.
+
+---
+
 ## Quick Start
 
 ### Install
@@ -147,22 +208,35 @@ pip install -e ".[dev,dashboard]"
 ### Run the experiment CLI
 
 ```bash
-# Default sweep: 9 schedulers x 4 load points x 3 seeds = 108 runs
+# Default sweep: 9 schedulers x 4 load points x 5 seeds = 180 runs (about 5 s on 8 cores)
 python experiments/run_experiment.py
 
 # Custom sweep by offered load
-python experiments/run_experiment.py --total_gpus 32 --seeds 1 2 3 4 5 --loads 0.6 0.8 0.95
+python experiments/run_experiment.py --total_gpus 32 --seeds 1 2 3 4 5 6 7 8 --loads 0.6 0.8 0.95
 
 # Or by raw arrival rate (jobs per time unit)
 python experiments/run_experiment.py --arrival_rates 0.2 0.5
 
 # Using a YAML config file (also sets workload parameters)
 python experiments/run_experiment.py --config experiments/config_default.yaml
+
+# Replay a trace CSV
+python experiments/run_experiment.py --trace my_trace.csv --total_gpus 64 --loads 0.7 0.9
 ```
 
 Load is given as **offered load ρ**: the GPU demand arriving per time unit divided by the GPUs in the cluster (`arrival_rate × mean duration × mean GPUs per job / total_gpus`). Keep it below 1.0. Above that the queue grows without bound and results depend on `n_jobs` more than on the scheduler. Below about 0.7 the cluster is rarely full, so every scheduler looks alike.
 
-Outputs a `results.csv` and nine PNG plots (one per metric, against load) to `experiments/out/`.
+Runs execute in parallel, one worker process per CPU by default (`--workers N`; `1` runs them one at a time). Results are identical whatever the number of workers. Each sweep writes to its own directory, `experiments/out/<YYYYmmdd-HHMMSS>[-<run_name>]/`, so no run overwrites another:
+
+| File | Contents |
+|------|----------|
+| `config.yaml` | The full config with every default filled in. `--config <run dir>/config.yaml` reruns the identical sweep |
+| `run.json` | Package version, git commit, Python and platform, start time, wall time, workers |
+| `results.csv` | One row per simulation (scheduler × load point × seed) |
+| `summary.csv` | Per scheduler and load point: the mean of each metric over seeds and its 95% CI half-width (`<metric>_ci95`) |
+| `*.png` | One plot per metric against load, with 95% CI bands, plus `cost_tradeoff.png` |
+
+Confidence intervals use Student's t over seeds, so they widen when there are few seeds. With the default five seeds of 800 jobs at load 0.95, FIFO's average wait is 13.4 ± 6.7 time units. That's wide enough that only large gaps between schedulers are meaningful; add seeds or jobs to narrow it.
 
 ### Configuration
 
@@ -172,7 +246,7 @@ A YAML config sets the sweep, the workload, per-scheduler options and engine set
 total_gpus: 16
 n_jobs: 800
 schedulers: [fifo, sjf, fair, backfill, priority-preempt]   # default: all
-seeds: [1, 2, 3]
+seeds: [1, 2, 3, 4, 5]              # the default; results get 95% CIs over seeds
 loads: [0.5, 0.7, 0.85, 0.95]       # or arrival_rates: [...]
 
 workload:                           # any WorkloadConfig field
@@ -180,6 +254,7 @@ workload:                           # any WorkloadConfig field
   tenant_mix: [0.7, 0.2, 0.1]       # one heavy tenant, two light ones
   estimate_factor: 3.0              # users overestimate runtimes by up to 3x
   gpu_req_choices: [1, 1, 1, 2, 2, 4]
+  arrival_pattern: diurnal          # or poisson (default), bursty
 
 scheduler_params:                   # constructor arguments per scheduler
   sjf: {starvation_threshold: 50}
@@ -189,12 +264,20 @@ engine:                             # used when a scheduler preempts
   restart_overhead: 0.5
   preemption_mode: checkpoint       # or kill
 
-outdir: experiments/out
+outdir: experiments/out             # each run gets a new subdirectory
+run_name: baseline                  # optional, appended to its name
+workers: 4                          # optional, default one per CPU
 ```
 
-Add a `cluster` section to describe nodes, GPU types, placement and quotas (it replaces `total_gpus`), and `tenant_tiers` or `gpu_type_choices` under `workload`; see [The service layer](#the-service-layer).
+Add a `cluster` section to describe nodes, GPU types, placement and quotas (it replaces `total_gpus`), and `tenant_tiers` or `gpu_type_choices` under `workload`; see [The service layer](#the-service-layer). Replace `workload` with a `trace` section to replay recorded jobs; see [Trace replay](#trace-replay).
 
-Configs are checked strictly before anything runs: an unknown key, scheduler, scheduler option or invalid value stops the run with an error. So does a workload that could generate a job no node can hold, or a quota smaller than the largest job.
+Configs are checked strictly before anything runs: an unknown key, scheduler, scheduler option or invalid value stops the run with an error. So does a workload or trace with a job no node can hold, or a quota smaller than the largest job.
+
+### Performance
+
+`python benchmarks/bench.py` times every scheduler on 100,000 synthetic jobs (options: `--nodes`, `--gpus_per_node`, `--load`, `--pattern`). On an 8-core Apple Silicon laptop, every scheduler simulates 100k jobs on a 16-GPU node at load 0.9 in 3–7 s. On 64 nodes of 8 GPUs at load 0.95 they take 5–30 s, and the preemptive schedulers and EASY Backfill are slowest because they plan over nodes and running jobs. The whole 714,903-job PAI trace replays in about 27 s.
+
+Long queues used to be the slow case, because some schedulers re-checked every queued job at each decision. Bursty arrivals on 8 × 8 GPUs at load 0.95 (100k jobs) took 80–227 s for SJF, EDF, Fair Share and EASY Backfill. Queued jobs are now grouped by placement class (GPUs, accepted types, quota tenant): a class's jobs either all fit or all don't, so only one job per class is checked. The same runs now take 3–10 s, with identical results.
 
 ### Launch the interactive dashboard
 
@@ -261,6 +344,20 @@ result = run_one("priority-preempt", workload=tiered, cluster=spec)
 print(result.summary["tier_gold_avg_wait"], result.summary["cost_per_work"])
 ```
 
+Run a whole sweep from Python, in parallel, and summarize it with confidence intervals:
+
+```python
+import pandas as pd
+from gdaas_sim import ExperimentConfig
+from gdaas_sim.stats import aggregate
+from gdaas_sim.sweep import run_sweep
+
+if __name__ == "__main__":  # needed in scripts: worker processes re-import them on macOS/Windows
+    cfg = ExperimentConfig(total_gpus=16, schedulers=["fifo", "backfill"], loads=[0.85, 0.95])
+    df = pd.DataFrame(run_sweep(cfg, workers=4))
+    print(aggregate(df, ["avg_wait", "avg_slowdown"]))  # mean and *_ci95 per scheduler x load
+```
+
 For lower-level control, build the pieces yourself:
 
 ```python
@@ -319,7 +416,9 @@ GPU-as-a-service-DGaaS-simulator/
 ├── src/gdaas_sim/
 │   ├── __init__.py              # Public API + __version__
 │   ├── runner.py                # SCHEDULERS registry, run_one(), summarize()
-│   ├── config.py                # ExperimentConfig (strict YAML loader, sweep builder)
+│   ├── config.py                # ExperimentConfig (strict YAML loader, sweep builder, snapshots)
+│   ├── sweep.py                 # Parallel sweeps, per-run output directories
+│   ├── stats.py                 # Means with 95% confidence intervals over seeds
 │   ├── service.py               # Service tiers (gold / silver / bronze / spot)
 │   ├── sim/
 │   │   └── engine.py            # SimEngine, Job, Event, SimulationStallError
@@ -338,7 +437,9 @@ GPU-as-a-service-DGaaS-simulator/
 │   ├── metrics/
 │   │   └── collector.py         # MetricsCollector (utilization, wait, slowdown, fairness, cost)
 │   └── workloads/
-│       └── synthetic.py         # WorkloadConfig (incl. offered load), generate_synthetic()
+│       ├── synthetic.py         # WorkloadConfig (offered load, arrival patterns), generate_synthetic()
+│       ├── trace.py             # TraceWorkload, load_trace(): CSV trace replay
+│       └── pai.py               # Alibaba PAI 2020 trace converter
 │
 ├── tests/
 │   ├── conftest.py              # Shared fixtures
@@ -354,12 +455,18 @@ GPU-as-a-service-DGaaS-simulator/
 │   ├── test_preemption.py       # Engine mechanics, preemptive schedulers, GPU-time conservation
 │   ├── test_topology.py         # Nodes, placement, GPU types, per-node preemption/backfill, cost
 │   ├── test_service.py          # Quotas and service tiers
+│   ├── test_trace.py            # Trace loader, windows, rescaling, PAI converter
+│   ├── test_sweep.py            # Parallel sweeps, run directories, snapshots, CIs
 │   └── test_schedulers/         # One file per scheduler
 │
 ├── experiments/
 │   ├── run_experiment.py        # Rich CLI sweep runner
 │   ├── config_default.yaml      # Default experiment config
-│   └── out/                     # Generated CSVs + PNGs (git-ignored)
+│   ├── config_pai.yaml          # Alibaba PAI trace replay
+│   └── out/                     # One directory per run (git-ignored)
+│
+├── benchmarks/
+│   └── bench.py                 # Wall time per scheduler at 100k jobs
 │
 ├── dashboard/
 │   └── app.py                   # Streamlit + Plotly interactive dashboard
@@ -401,7 +508,7 @@ These change the reported numbers, so results from earlier versions are not comp
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md) for the full plan to v1.0. Done: Phases 0–3 (foundation, trustworthy metrics, scheduler fidelity including preemption, and the service layer: nodes, GPU types, cost, tiers and quotas). Still to come: richer workloads and trace replay, and the v1.0 release.
+See [ROADMAP.md](ROADMAP.md) for the full plan to v1.0. Done: Phases 0–4 (foundation, trustworthy metrics, scheduler fidelity including preemption, the service layer, and workloads and experiments: arrival patterns, trace replay validated on the Alibaba PAI trace, parallel sweeps with confidence intervals, and 100k-job performance). Still to come: the v1.0 release.
 
 ---
 

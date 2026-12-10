@@ -1,6 +1,6 @@
 # GDaaS Simulator Roadmap
 
-Plan for taking the simulator from v0.2.0 to a finished v1.0. Last updated 2026-12-09; the package is now v0.5.0 (Phases 0–3).
+Plan for taking the simulator from v0.2.0 to a finished v1.0. Last updated 2026-12-09; the package is now v0.6.0 (Phases 0–4).
 
 ## Where things stand
 
@@ -17,10 +17,9 @@ failure modes. Those have to be fixed before new features are worth building on 
 Measured on 16 GPUs, 800 jobs, seed 1, unless noted.
 
 **Status (2026-12-09):** Phases 0 and 1 (merged in PR #1) fixed #1–#6, #11, #12 and #14. Phase 2
-(PR #2) fixed #7, #8, #9 and #10. #13 is fixed apart from per-run output directories (Phase 4).
-Phase 3, the service layer, is done apart from the MIG stretch goal. Phase 4 is in progress: arrival
-patterns are done. The test suite has 348 tests
-at 99% coverage.
+(PR #2) fixed #7, #8, #9 and #10. Phase 3, the service layer, is done apart from the MIG stretch
+goal. Phase 4, workloads and experiments, is done and fixed #13 with per-run output directories.
+The test suite has 420 tests at 99% coverage. Phase 5, the v1.0 release, is next.
 
 | # | Problem | Evidence | Where |
 |---|---------|----------|-------|
@@ -109,12 +108,12 @@ These features make it a GPU-as-a-Service simulator rather than a generic batch 
 
 ### Phase 4: Workloads & experiments (v0.6.0)
 
-- [ ] **M** Trace replay: a CSV loader with column mapping. Validate it against a public GPU trace such as Microsoft Philly or Alibaba PAI (`cluster-trace-gpu-v2020`)
+- [x] **M** Trace replay: a CSV loader with column mapping. Validate it against a public GPU trace such as Microsoft Philly or Alibaba PAI (`cluster-trace-gpu-v2020`). *`TraceWorkload` replays windows of a trace (one per seed), as recorded or rescaled to a target load. `gdaas_sim.workloads.pai` converts the PAI trace. It reproduces the trace's 714,903 completed GPU jobs and its recorded load (0.47 of 6,500 GPUs, at which no job waits, as in the trace). On PAI windows at load 0.95, SJF waits 25× less than FIFO (3× on synthetic jobs), because real durations are far more heavy-tailed. The trace isn't bundled: its terms only cover research and study.*
 - [x] **M** Realistic synthetic patterns: bursty/diurnal arrivals (`WorkloadConfig.arrival_pattern`). *The skewed tenant mix, `WorkloadConfig.tenant_mix`, was done in Phase 2. Every pattern keeps the mean rate, so load is comparable: at load 0.8, FIFO's average wait goes from 5.1 (Poisson) to 13.8 (diurnal) and 32.2 (bursty).*
-- [ ] **M** Full YAML config covering workload, cluster and scheduler params. Write each run to its own output directory with a snapshot of its config, for reproducibility (#13)
-- [ ] **S** Run sweeps in parallel (`concurrent.futures`)
-- [ ] **S** Plot means with 95% confidence intervals across seeds, and default to ≥5 seeds
-- [ ] **S** Performance: benchmark 100k jobs. *(Backfill's O(n) running-list rebuild was replaced with a dict in Phase 2.)*
+- [x] **M** Full YAML config covering workload, cluster and scheduler params. Write each run to its own output directory with a snapshot of its config, for reproducibility (#13). *Each run writes `config.yaml` (every setting, defaults filled in; `--config` on it reruns the sweep), `run.json` (version, git commit, environment, wall time), `results.csv`, `summary.csv` and plots to `<outdir>/<timestamp>[-<run_name>]/`*
+- [x] **S** Run sweeps in parallel (`concurrent.futures`). *`--workers`, default one per CPU; the default 180-run sweep takes about 5 s on 8 cores, and results don't depend on the worker count*
+- [x] **S** Plot means with 95% confidence intervals across seeds, and default to ≥5 seeds. *Student's t over seeds, in `summary.csv`, the CLI table and as bands on the plots. At load 0.95 with 800 jobs per run, FIFO's average wait is 13.4 ± 6.7, so only large gaps between schedulers are meaningful*
+- [x] **S** Performance: benchmark 100k jobs. *(Backfill's O(n) running-list rebuild was replaced with a dict in Phase 2.) `benchmarks/bench.py`. Long queues were slow because SJF, EDF, Fair Share and EASY Backfill re-checked every queued job at each decision. Bursty arrivals on 8 × 8 GPUs took 80–227 s. Queues are now grouped by placement class, and those runs take 3–10 s with identical results. Every scheduler does 100k jobs in 3–30 s, and the full PAI trace replays in about 27 s*
 
 ### Phase 5: Ship v1.0
 
