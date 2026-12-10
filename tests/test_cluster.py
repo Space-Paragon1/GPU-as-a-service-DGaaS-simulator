@@ -1,6 +1,8 @@
 """Tests for GPUCluster: nodes, GPU types, placement and allocation."""
 from __future__ import annotations
 
+import random
+
 import pytest
 
 from gdaas_sim.cluster.cluster import GPUCluster, GPUType, Node
@@ -130,3 +132,18 @@ def test_custom_gpu_types_and_from_spec_validation():
     with pytest.raises(ValueError, match="missing gpus_per_node"):
         GPUCluster.from_spec([{"nodes": 2}])
     assert GPUCluster.from_spec([{"gpus_per_node": 2, "nodes": 3}]).total_gpus == 6
+
+
+def test_available_gpus_tracks_node_free_counts():
+    cluster = GPUCluster(nodes=[Node("a", 4), Node("b", 8), Node("c", 2)])
+    rng = random.Random(0)
+    running = []
+    for i in range(500):
+        if running and (rng.random() < 0.5 or cluster.available_gpus == 0):
+            cluster.release(running.pop(rng.randrange(len(running))))
+        else:
+            job = Job(f"j{i}", 0.0, 1.0, gpus_required=rng.choice([1, 2, 4]))
+            if cluster.can_place(job):
+                cluster.allocate(job)
+                running.append(job)
+        assert cluster.available_gpus == sum(n.free for n in cluster.nodes)

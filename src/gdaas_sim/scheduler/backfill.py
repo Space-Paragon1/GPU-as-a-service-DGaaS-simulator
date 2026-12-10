@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import deque
-from typing import Deque, Dict, Optional, Tuple, Union
+from typing import Any, Deque, Dict, List, Optional, Tuple, Union
 
 from gdaas_sim.scheduler.base import SchedulerBase
 from gdaas_sim.sim.engine import Job
@@ -53,7 +53,8 @@ class EASYBackfillScheduler(SchedulerBase):
 
     Complexity
     ----------
-    pick_next: O(r log r) to sort the r running jobs + O(n) queue scan.
+    pick_next: O(r log r) to sort the r running jobs + O(n) queue scan, with
+    the nodes a job could use looked up once per placement class, not per job.
     on_job_start / on_job_finish: O(1).
     """
 
@@ -98,13 +99,17 @@ class EASYBackfillScheduler(SchedulerBase):
             del self._queue[pivot_idx]
             return pivot
 
+        if available_gpus <= 0:
+            return None  # nothing can start, so skip planning
+
         # Case B: pivot cannot run → reserve GPUs for it and backfill around it
         res_node, shadow_time, extra_gpus = self._reserve(now, available_gpus, pivot)
 
+        nodes_for: Dict[Any, List[Optional[str]]] = {}  # placement class -> usable nodes
         for i in range(pivot_idx + 1, len(self._queue)):
             candidate = self._queue[i]
             node_id = self._backfill_node(
-                now, available_gpus, candidate, res_node, shadow_time, extra_gpus
+                now, available_gpus, candidate, res_node, shadow_time, extra_gpus, nodes_for
             )
             if node_id is not _NO_NODE:
                 del self._queue[i]  # O(n) deque deletion — acceptable at this scale
@@ -127,15 +132,22 @@ class EASYBackfillScheduler(SchedulerBase):
         res_node: Optional[str],
         shadow_time: float,
         extra_gpus: int,
+        nodes_for: Optional[Dict[Any, List[Optional[str]]]] = None,
     ):
         """
         The node ``job`` can backfill onto without delaying the pivot, or
         ``_NO_NODE``. Without a bound cluster the single pool is node ``None``.
+        ``nodes_for`` caches the nodes each placement class can use right now.
         """
-        if self.cluster is None:
-            nodes = [None] if job.gpus_required <= available_gpus else []
-        else:
-            nodes = [n.node_id for n in self.cluster.candidate_nodes(job)]
+        key = self.placement_class(job)
+        nodes = None if nodes_for is None else nodes_for.get(key)
+        if nodes is None:
+            if self.cluster is None:
+                nodes = [None] if job.gpus_required <= available_gpus else []
+            else:
+                nodes = [n.node_id for n in self.cluster.candidate_nodes(job)]
+            if nodes_for is not None:
+                nodes_for[key] = nodes
         for node_id in nodes:
             if node_id != res_node:
                 return node_id  # the pivot isn't waiting for this node
@@ -155,31 +167,39 @@ class EASYBackfillScheduler(SchedulerBase):
         if self.cluster is None:
             shadow, extra = self._compute_reservation(now, available_gpus, pivot.gpus_required)
             return None, shadow, extra
+        ends_on: Dict[Optional[str], List[Tuple[float, int]]] = {}
+        for f, g, n in self._running.values():
+            ends_on.setdefault(n, []).append((f, g))
         best: Tuple[Optional[str], float, int] = (None, float("inf"), 0)
         for node in self.cluster.nodes:
             if not self.cluster.allows(pivot, node) or node.gpus < pivot.gpus_required:
                 continue
             shadow, extra = self._compute_reservation(
-                now, node.free, pivot.gpus_required, node_id=node.node_id
+                now, node.free, pivot.gpus_required, node_id=node.node_id,
+                ends=ends_on.get(node.node_id, []),
             )
             if shadow < best[1]:
                 best = (node.node_id, shadow, extra)
         return best
 
     def _compute_reservation(
-        self, now: float, available_gpus: int, pivot_gpus: int, node_id: Optional[str] = None
+        self, now: float, available_gpus: int, pivot_gpus: int, node_id: Optional[str] = None,
+        ends: Optional[List[Tuple[float, int]]] = None,
     ) -> Tuple[float, int]:
         """
         Return ``(shadow_time, extra_gpus)`` for a pivot needing ``pivot_gpus``
         on ``node_id`` (the whole pool when None), which has ``available_gpus``
-        free now.
+        free now. ``ends`` lists (estimated finish, GPUs) of the jobs running
+        there, if the caller already has it.
 
         Walk the jobs running there in estimated-finish order, accumulating the
         GPUs they release, until at least ``pivot_gpus`` are free. Jobs ending
         at that same moment also count towards the GPUs free at shadow_time.
         """
         free = available_gpus
-        ends = sorted((f, g) for f, g, n in self._running.values() if n == node_id)
+        if ends is None:
+            ends = [(f, g) for f, g, n in self._running.values() if n == node_id]
+        ends = sorted(ends)
         for i, (finish_time, gpus) in enumerate(ends):
             free += gpus
             if free >= pivot_gpus:

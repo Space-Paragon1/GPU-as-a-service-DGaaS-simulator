@@ -7,6 +7,9 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from gdaas_sim.scheduler.base import SchedulerBase
 from gdaas_sim.sim.engine import Job
 
+# (rank_key, seq, job): rank order, seq breaks ties by arrival
+_Entry = Tuple[Any, int, Job]
+
 
 class RankedScheduler(SchedulerBase):
     """
@@ -42,8 +45,10 @@ class RankedScheduler(SchedulerBase):
         self.starvation_threshold = starvation_threshold
         self.preemptive = preemptive
 
-        # (rank_key, seq, job): rank order, seq breaks ties by arrival
-        self._heap: List[Tuple[Any, int, Job]] = []
+        # Waiting jobs in rank order, one heap per placement class (see
+        # placement_class): a class's jobs all fit or all don't, so pick_next
+        # only looks at the head of each heap instead of the whole queue
+        self._buckets: Dict[Any, List[_Entry]] = {}
         self._seq: int = 0
         # (enqueue_time, seq, job): queue order, only kept for the starvation check
         self._by_age: List[Tuple[float, int, Job]] = []
@@ -61,7 +66,8 @@ class RankedScheduler(SchedulerBase):
 
     def on_job_arrival(self, job: Job, now: float) -> None:
         self._seq += 1
-        heapq.heappush(self._heap, (self.rank_key(job), self._seq, job))
+        bucket = self._buckets.setdefault(self.placement_class(job), [])
+        heapq.heappush(bucket, (self.rank_key(job), self._seq, job))
         self._live.add(self._seq)
         if self.starvation_threshold is not None:
             heapq.heappush(self._by_age, (now, self._seq, job))
@@ -76,25 +82,20 @@ class RankedScheduler(SchedulerBase):
             self._live.discard(seq)
             return job
 
-        # Pop in rank order until a job fits; put the skipped ones back with
-        # their original keys so ordering is preserved.
-        skipped: List[Tuple[Any, int, Job]] = []
-        chosen: Optional[Job] = None
-        while self._heap:
-            entry = heapq.heappop(self._heap)
-            _, seq, job = entry
-            if seq not in self._live:
-                continue  # already dispatched via the starvation path
-            if self.fits(job, available_gpus):
-                self._live.discard(seq)
-                chosen = job
-                break
-            skipped.append(entry)
-
-        for entry in skipped:
-            heapq.heappush(self._heap, entry)
-
-        return chosen
+        # The best-ranked job that fits: the best head among classes that fit
+        best: Optional[_Entry] = None
+        best_bucket: Optional[List[_Entry]] = None
+        for bucket in self._live_buckets():
+            head = bucket[0]
+            if best is not None and head[:2] >= best[:2]:
+                continue
+            if self.fits(head[2], available_gpus):
+                best, best_bucket = head, bucket
+        if best is None:
+            return None
+        heapq.heappop(best_bucket)
+        self._live.discard(best[1])
+        return best[2]
 
     def plan_preemption(
         self, now: float, available_gpus: int, running: Sequence[Job]
@@ -156,9 +157,21 @@ class RankedScheduler(SchedulerBase):
         starving = self._oldest_starving(now)
         if starving is not None:
             return starving[2]
-        while self._heap and self._heap[0][1] not in self._live:
-            heapq.heappop(self._heap)
-        return self._heap[0][2] if self._heap else None
+        heads = [bucket[0] for bucket in self._live_buckets()]
+        return min(heads, key=lambda e: e[:2])[2] if heads else None
+
+    def _live_buckets(self) -> List[List[_Entry]]:
+        """Non-empty class heaps, after dropping heads already dispatched as starving."""
+        out = []
+        for key in list(self._buckets):
+            bucket = self._buckets[key]
+            while bucket and bucket[0][1] not in self._live:
+                heapq.heappop(bucket)
+            if bucket:
+                out.append(bucket)
+            else:
+                del self._buckets[key]
+        return out
 
     def _oldest_starving(self, now: float) -> Optional[Tuple[float, int, Job]]:
         """The longest-queued job if it has waited at least starvation_threshold."""

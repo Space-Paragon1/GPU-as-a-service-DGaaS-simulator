@@ -117,6 +117,8 @@ class GPUCluster:
         self.nodes: List[Node] = nodes
         self.placement = placement
         self.total_gpus: int = sum(n.gpus for n in nodes)
+        # Kept in step by allocate/release, which are the only writers of Node.free
+        self._free_total: int = sum(n.free for n in nodes)
         self._by_id: Dict[str, Node] = {n.node_id: n for n in nodes}
         self._order: Dict[str, int] = {n.node_id: i for i, n in enumerate(nodes)}
         self._placed: Dict[str, str] = {}  # job_id -> node_id
@@ -152,7 +154,7 @@ class GPUCluster:
     @property
     def available_gpus(self) -> int:
         """Free GPUs across all nodes. A job may still not fit if they are spread out."""
-        return sum(n.free for n in self.nodes)
+        return self._free_total
 
     @property
     def effective_gpus(self) -> float:
@@ -248,11 +250,14 @@ class GPUCluster:
         """Whether ``job`` can start now (on ``node_id``, if given)."""
         if not self.within_quota(job):
             return False
+        extra = released or {}
         if node_id is not None:
             n = self._by_id[node_id]
-            free = n.free + (released or {}).get(node_id, 0)
-            return self.allows(job, n) and free >= job.gpus_required
-        return bool(self.candidate_nodes(job, released))
+            return self.allows(job, n) and n.free + extra.get(node_id, 0) >= job.gpus_required
+        # Any node will do, so skip candidate_nodes' sort
+        g = job.gpus_required
+        return any(n.free + extra.get(n.node_id, 0) >= g and self.allows(job, n)
+                   for n in self.nodes)
 
     # ------------------------------------------------------------------
     # Allocation
@@ -279,6 +284,7 @@ class GPUCluster:
             if not self.allows(job, node) or node.free < job.gpus_required:
                 raise RuntimeError(f"Job {job.job_id} does not fit on node {node_id}")
         node.free -= job.gpus_required
+        self._free_total -= job.gpus_required
         self._placed[job.job_id] = node.node_id
         self._tenant_used[job.tenant_id] = self.tenant_gpus(job.tenant_id) + job.gpus_required
         return node
@@ -290,6 +296,7 @@ class GPUCluster:
         except KeyError:
             raise RuntimeError(f"Job {job.job_id} is not running on this cluster") from None
         node.free += job.gpus_required
+        self._free_total += job.gpus_required
         self._tenant_used[job.tenant_id] -= job.gpus_required
 
     def node_of(self, job_id: str) -> Optional[str]:

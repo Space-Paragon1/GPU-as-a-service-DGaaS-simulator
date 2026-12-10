@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import math
-from collections import defaultdict
-from typing import Dict, Optional
+from collections import defaultdict, deque
+from typing import Any, Deque, Dict, Optional, Tuple
 
 from gdaas_sim.scheduler.base import SchedulerBase
 from gdaas_sim.sim.engine import Job
@@ -51,35 +51,50 @@ class TenantFairScheduler(SchedulerBase):
 
         self.half_life = half_life
         self.weights = weights
-        self._waiting: Dict[str, Job] = {}  # job_id -> Job; O(1) deletion
+        # (tenant, placement class) -> waiting jobs in arrival order, as (seq, job).
+        # Within one queue the jobs share a tenant (so a fair-share rank) and
+        # all fit or all don't, so pick_next only looks at each queue's head.
+        self._waiting: Dict[Tuple[str, Any], Deque[Tuple[int, Job]]] = {}
+        self._seq: int = 0
+        self._n_waiting: int = 0
         self._running_gpu: Dict[str, int] = defaultdict(int)  # tenant_id -> GPUs in use
         self._usage: Dict[str, float] = defaultdict(float)  # tenant_id -> decayed GPU-time
         self._last_update: float = 0.0
 
+    @property
+    def n_waiting(self) -> int:
+        """Jobs waiting to be scheduled."""
+        return self._n_waiting
+
     def on_job_arrival(self, job: Job, now: float) -> None:
-        self._waiting[job.job_id] = job
+        self._seq += 1
+        key = (job.tenant_id, self.placement_class(job))
+        self._waiting.setdefault(key, deque()).append((self._seq, job))
+        self._n_waiting += 1
 
     def pick_next(self, now: float, available_gpus: int) -> Optional[Job]:
         if not self._waiting:
             return None
         self._advance(now)
 
-        chosen: Optional[Job] = None
-        chosen_share: Optional[float] = None
-
-        for job in self._waiting.values():
-            if not self.fits(job, available_gpus):
+        # The fitting job with the lowest (tenant usage, arrival order)
+        best: Optional[Tuple[float, int]] = None
+        best_key = None
+        for key, queue in self._waiting.items():
+            seq, job = queue[0]
+            rank = (self.normalized_usage(job.tenant_id), seq)
+            if best is not None and rank >= best:
                 continue
+            if self.fits(job, available_gpus):
+                best, best_key = rank, key
 
-            share = self.normalized_usage(job.tenant_id)
-            if chosen is None or share < chosen_share:
-                chosen = job
-                chosen_share = share
-
-        if chosen is None:
+        if best_key is None:
             return None
-
-        del self._waiting[chosen.job_id]  # O(1) dict removal
+        queue = self._waiting[best_key]
+        _, chosen = queue.popleft()
+        if not queue:
+            del self._waiting[best_key]
+        self._n_waiting -= 1
         return chosen
 
     def on_job_start(self, job: Job, now: float) -> None:

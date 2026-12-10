@@ -61,14 +61,12 @@ def test_fair_share_running_gpu_released():
     assert "t0" not in s._running_gpu
 
 
-def test_fair_share_o1_removal():
-    """Verify removal is via dict (O(1)) not list.remove (O(n))."""
+def test_fair_share_counts_waiting_jobs():
     s = TenantFairScheduler()
     for i in range(100):
         s.on_job_arrival(j(f"j{i}", "t0"), now=float(i))
-    # Pick one job; the remaining 99 should still be in the dict
-    s.pick_next(now=100.0, available_gpus=4)
-    assert len(s._waiting) == 99
+    assert s.pick_next(now=100.0, available_gpus=4).job_id == "j0"
+    assert s.n_waiting == 99
 
 
 # -------------------------------------------------------------------------

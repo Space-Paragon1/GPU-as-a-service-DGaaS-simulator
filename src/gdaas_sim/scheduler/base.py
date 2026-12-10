@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 from gdaas_sim.sim.engine import Job
 
@@ -25,6 +25,17 @@ class SchedulerBase(ABC):
         if self.cluster is not None:
             return self.cluster.can_place(job)
         return job.gpus_required <= available_gpus
+
+    def placement_class(self, job: Job) -> Tuple[int, Optional[Tuple[str, ...]], Optional[str]]:
+        """
+        Jobs of the same class either all fit right now or all don't: GPUs
+        needed, accepted GPU types, and the tenant if it has a quota.
+        Schedulers group their queue by it so they check one job per class
+        instead of every queued job.
+        """
+        quotas = self.cluster.quotas if self.cluster is not None else {}
+        return (job.gpus_required, job.allowed_gpu_types,
+                job.tenant_id if job.tenant_id in quotas else None)
 
     def within_quota(self, job: Job) -> bool:
         """Whether the job's tenant has quota left for it (always, without a cluster)."""
