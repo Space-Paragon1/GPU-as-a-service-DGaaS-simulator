@@ -169,3 +169,23 @@ def test_run_one_needs_a_workload_and_a_cluster():
         run_one("fifo", 4)
     with pytest.raises(ValueError, match="total_gpus or cluster nodes"):
         run_one("fifo", workload=WorkloadConfig(n_jobs=5))
+
+
+def test_register_scheduler(monkeypatch):
+    from gdaas_sim import runner
+    from gdaas_sim.runner import register_scheduler
+    from gdaas_sim.scheduler.fifo import FIFOScheduler
+
+    # Work on copies of the registry, so the test leaves it unchanged
+    monkeypatch.setattr(runner, "SCHEDULERS", dict(runner.SCHEDULERS))
+    monkeypatch.setattr(runner, "SCHEDULER_LABELS", dict(runner.SCHEDULER_LABELS))
+    register_scheduler("_probe", FIFOScheduler, label="Probe")
+    register_scheduler("_probe", FIFOScheduler, label="Probe")  # same factory: fine
+    wl = WorkloadConfig(n_jobs=30, seed=1).with_load(0.5, 4)
+    assert run_one("_probe", 4, wl).summary["scheduler_label"] == "Probe"
+    with pytest.raises(ValueError, match="already registered"):
+        register_scheduler("_probe", make_scheduler)
+    with pytest.raises(ValueError, match="non-empty"):
+        register_scheduler("", FIFOScheduler)
+    with pytest.raises(ValueError, match="callable"):
+        register_scheduler("_other", "fifo")

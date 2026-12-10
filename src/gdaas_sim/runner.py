@@ -56,6 +56,29 @@ SCHEDULER_LABELS: Dict[str, str] = {
 }
 
 
+def register_scheduler(name: str, factory: Callable[..., SchedulerBase],
+                       label: Optional[str] = None) -> None:
+    """
+    Add a scheduler under ``name`` so run_one, sweeps and ExperimentConfig can
+    use it like the built-in ones. ``factory`` is a SchedulerBase subclass (or
+    any callable returning one) and receives ``scheduler_params`` as keyword
+    arguments; ``label`` is its display name (default: ``name``).
+
+    Call it at module level, not under ``if __name__ == "__main__":``, so the
+    worker processes of a parallel sweep register it too when they import
+    your module.
+    """
+    if not isinstance(name, str) or not name:
+        raise ValueError(f"Scheduler name must be a non-empty string, got {name!r}")
+    if not callable(factory):
+        raise ValueError(f"Scheduler factory for '{name}' must be callable")
+    existing = SCHEDULERS.get(name)
+    if existing is not None and existing is not factory:
+        raise ValueError(f"A different scheduler is already registered as '{name}'")
+    SCHEDULERS[name] = factory
+    SCHEDULER_LABELS[name] = label or name
+
+
 @dataclass
 class RunResult:
     """Everything produced by one simulation run."""
