@@ -30,7 +30,7 @@ Every scheduler on one 16-GPU node, 10 seeds of 2,000 jobs per load point ([`bas
 
 - At half load every scheduler keeps the average wait under half a time unit. The differences only open up above about 0.85.
 - **Cutting the average wait raises the worst case.** SJF has among the lowest average waits (7.4 at ρ = 0.95, a fifth of FIFO's 41), but its longest wait is 8× FIFO's. Long jobs keep getting passed over. Pass `starvation_threshold` to bound this; the [tutorial](custom-scheduler.md) shows the trade-off.
-- **EASY Backfill is the only scheduler better than FIFO on both counts:** about half FIFO's average wait and the lowest maximum wait of all nine. Its reservation guarantees the oldest job a start time.
+- **EASY Backfill is the only scheduler better than FIFO on both counts:** about half FIFO's average wait, and the lowest maximum wait of all nine at every load. Its reservation guarantees the oldest job a start time.
 - **Utilization barely separates them.** At ρ ≤ 0.85 every scheduler's utilization is within 0.02 of the offered load (the preemptive ones slightly above, from restart overhead). At 0.95 they span 0.92 (FIFO, SJF) to 0.96 (Priority (preemptive)), with CIs of ±0.01–0.02. Judging schedulers by utilization alone would miss nearly everything above.
 - Even with 10 seeds of 2,000 jobs, FIFO's average wait at 0.95 is ±50%. Near saturation, single runs aren't evidence.
 
@@ -47,7 +47,7 @@ The same 16 GPUs as one node, or as 4 nodes of 4 where a job's GPUs must share a
 | Fair Share | 4.7 ± 1.0 | 7.0 ± 1.4 | 8.0 ± 1.3 |
 | EASY Backfill | 6.6 ± 1.5 | 6.5 ± 1.3 | 6.9 ± 1.3 |
 
-FIFO's average wait rises almost 5× on four nodes. Free GPUs end up scattered, a 4-GPU job at the head of the queue can't use them, and everything behind it waits. EASY Backfill doesn't notice the split, because it fills scattered GPUs with jobs from further back. Best-fit placement (pack nodes, keep whole nodes free) gave a lower wait than worst-fit for every scheduler, though each gap is within the CIs.
+FIFO's average wait rises about 5× on four nodes. Free GPUs end up scattered, a 4-GPU job at the head of the queue can't use them, and everything behind it waits. EASY Backfill doesn't notice the split, because it fills scattered GPUs with jobs from further back. Best-fit placement (pack nodes, keep whole nodes free) gave a lower wait than worst-fit for every scheduler, though each gap is within the CIs.
 
 ## 3. Preemptible spot capacity buys on-demand SLAs
 
@@ -61,7 +61,7 @@ Two 8-GPU nodes at ρ = 0.9, shared by a gold tenant (wait SLA 2), a silver one 
 | Priority | 2.3 | 178 | 5.6 | 25 | 0 |
 | Priority (preemptive) | **0.58** | **57** | 1.1 | 13 | 948 |
 
-Counts are per run of 2,000 jobs, about 670 per tenant. FIFO treats the tiers alike, so gold misses its 2-unit SLA on most jobs. Priority ordering alone cuts gold's wait 17×. Preempting spot jobs cuts it 65× and gold's SLA misses 10×, at the cost of about 950 evictions of spot jobs per run. Spot's wait to *first* start falls too, partly because FIFO leaves GPUs idle behind a blocked head job (utilization 0.88 vs 0.91). Spot pays in evictions and restarts instead, which show up in its turnaround, not its wait.
+Counts are per run of 2,000 jobs, about 670 per tenant. FIFO treats the tiers alike, so gold misses its 2-unit SLA on most jobs. Priority ordering alone cuts gold's wait 17×. Preempting spot jobs cuts it 65× and gold's SLA misses 10×, at the cost of about 950 evictions of spot jobs per run. Spot's wait falls too: FIFO holds every job behind a head job that doesn't fit, while Priority starts the best job that does. Spot pays in evictions instead. Wait is measured to a job's first start, so the time an evicted spot job spends queued again isn't in these numbers (see the [methodology](methodology.md#metrics)).
 
 ## 4. Burstiness costs as much as load
 
@@ -89,7 +89,7 @@ SJF and EASY Backfill plan with each job's runtime estimate. Here estimates are 
 | SJF | 10.1 ± 3.1 | 10.7 ± 3.9 |
 | EASY Backfill | 10.5 ± 2.5 | 10.4 ± 2.5 |
 
-Neither changes beyond its CI. A random overestimate mostly preserves the order of jobs, and backfilling with longer estimates is merely more cautious. Backfill's longest wait did rise (58 → 69). This is consistent with what HPC studies of EASY backfilling report, but real estimate errors aren't uniform: users round up to round numbers and limits, which this experiment doesn't model.
+Neither changes beyond its CI. A random overestimate mostly preserves the order of jobs, and backfilling with longer estimates is merely more cautious. Backfill's longest wait did rise (58 → 69). This matches what Mu'alem and Feitelson found for EASY backfilling on real HPC workloads (IEEE TPDS, 2001). Real estimate errors aren't uniform, though: users round up to round numbers and to queue limits, which this experiment doesn't model.
 
 ## 6. On a real trace, the differences grow by an order of magnitude
 
@@ -106,13 +106,13 @@ Five windows of 20,000 consecutive jobs from the Alibaba PAI trace, rescaled to 
 | Round Robin | 17 ± 5 | 149 ± 58 | 34 ± 19 | 5,681 |
 | EASY Backfill | 15 ± 5 | 117 ± 32 | 26 ± 10 | **1,610** |
 
-On the synthetic workload SJF waits about 5× less than FIFO at ρ = 0.95; on the real trace, 25× less. PAI's job durations are far more skewed: the 99th percentile is 107× the median, against 6× for the synthetic lognormal. One multi-hour job at the head of a FIFO queue holds up thousands of short ones. The trade-off from §1 grows with it: SJF's longest wait is 4.5 days, against 27 hours for EASY Backfill, which again has the lowest maximum.
+On the synthetic workload SJF waits about 5× less than FIFO at ρ = 0.95; on the real trace, 25× less. PAI's job durations are far more skewed: the 99th percentile is 107× the median, against 6× for the synthetic lognormal. Under FIFO, every short job queued behind a multi-hour one waits for it. The trade-off from §1 grows with it: SJF's longest wait is 4.5 days, against 27 hours for EASY Backfill, which again has the lowest maximum.
 
 Utilization here is 0.57–0.71, below the offered load. Each window ends with its multi-day jobs draining, so compare schedulers within this experiment rather than reading those values as steady-state.
 
 ## What this means for running a GPU service
 
-- **Default to EASY Backfill** when you can't predict the workload. It's never the fastest on average: its average wait is 1–3.5× the best scheduler's in each experiment here. But it holds up when the cluster is split into nodes or estimates are wrong, and it had the lowest worst-case wait in every experiment it ran in.
+- **Default to EASY Backfill** when you can't predict the workload. It's never the fastest on average: its average wait is 1–3.5× the best scheduler's in each experiment here. But it holds up when the cluster is split into nodes or estimates are wrong, and it had the lowest worst-case wait everywhere it ran, except on PAI below ρ = 0.95, where FIFO's was lower.
 - **SJF-style ordering is fastest on average, and the gap widens with skewed real workloads.** Use it only with a starvation bound; its worst case grows with the skew.
 - **Sell a preemptible tier** if on-demand tenants need tight wait SLAs. At 90% load, preemptive priority cut gold's SLA misses 10× from FIFO's, and 3× below what priority ordering achieves without preemption.
 - **Plan capacity for bursts, not averages.** At the same average load, bursty arrivals cost FIFO 11× in wait.

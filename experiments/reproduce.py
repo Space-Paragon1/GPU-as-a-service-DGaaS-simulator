@@ -105,11 +105,12 @@ def run_experiment(name: str, workers: Optional[int]) -> Optional[pd.DataFrame]:
 # Figures
 # ---------------------------------------------------------------------------
 
-def _style(ax, ylabel: str, xlabel: Optional[str] = None) -> None:
-    ax.set_ylabel(ylabel, color=INK_2, fontsize=10)
+def _style(ax, ylabel: Optional[str], xlabel: Optional[str] = None, grid: str = "y") -> None:
+    if ylabel:
+        ax.set_ylabel(ylabel, color=INK_2, fontsize=10)
     if xlabel:
         ax.set_xlabel(xlabel, color=INK_2, fontsize=10)
-    ax.grid(True, axis="y", color=GRID, linewidth=0.8)
+    ax.grid(True, axis=grid, color=GRID, linewidth=0.8)
     ax.set_axisbelow(True)
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
@@ -164,21 +165,39 @@ def _lines(agg: pd.DataFrame, schedulers: List[str], panels: List[tuple], name: 
 
 
 def _grouped_bars(agg: pd.DataFrame, groups: List[str], series: List[str], value: Callable,
-                  ylabel: str, name: str, title: str, subtitle: str,
+                  xlabel: str, name: str, title: str, subtitle: str,
                   series_labels: Optional[List[str]] = None) -> None:
-    """Bars of value(group, series) -> (mean, ci), grouped by scheduler, with CI whiskers."""
-    fig, ax = plt.subplots(figsize=(8.5, 4.6))
-    width = 0.8 / len(series)
+    """Horizontal bars of value(group, series) -> (mean, ci), one group per scheduler, with
+    CI whiskers. Series are named in the legend and directly on the group with most room."""
+    labels = series_labels or series
+    cells = {(g, s): value(g, s) for g in groups for s in series}
+    step = 0.8 / len(series)
+
+    def y(group_index: int, series_index: int) -> float:
+        return group_index + (series_index - (len(series) - 1) / 2) * step
+
+    height = HEADER_IN + 1.3 + 0.3 * len(groups) * len(series)
+    fig, ax = plt.subplots(figsize=(8.5, height))
     for i, s in enumerate(series):
-        means, cis = zip(*(value(g, s) for g in groups))
-        xs = [g + (i - (len(series) - 1) / 2) * width for g in range(len(groups))]
-        ax.bar(xs, means, width=width * 0.92, color=PALETTE[i], label=(series_labels or series)[i],
-               edgecolor="white", linewidth=1)
-        ax.errorbar(xs, means, yerr=cis, fmt="none", ecolor=INK_2, elinewidth=1, capsize=3)
-    ax.set_xticks(range(len(groups)))
-    ax.set_xticklabels([SCHEDULER_LABELS.get(g, g) for g in groups], color=INK, fontsize=10)
-    _style(ax, ylabel)
-    ax.legend(loc="upper right", frameon=False, fontsize=9, labelcolor=INK)
+        ys = [y(gi, i) for gi in range(len(groups))]
+        means, cis = zip(*(cells[(g, s)] for g in groups))
+        ax.barh(ys, means, height=step * 0.9, color=PALETTE[i], label=labels[i],
+                edgecolor="white", linewidth=1)
+        ax.errorbar(means, ys, xerr=cis, fmt="none", ecolor=INK_2, elinewidth=1, capsize=3)
+    ax.set_yticks(range(len(groups)))
+    ax.set_yticklabels([SCHEDULER_LABELS.get(g, g) for g in groups], color=INK, fontsize=10)
+    ax.tick_params(axis="y", length=0)
+    ax.invert_yaxis()  # first group and first series on top, matching the legend
+    _style(ax, None, xlabel, grid="x")
+    ax.set_xlim(0, None)
+    labelled = min(groups, key=lambda g: max(sum(cells[(g, s)]) for s in series))
+    pad = 0.01 * ax.get_xlim()[1]
+    for i, s in enumerate(series):
+        mean, ci = cells[(labelled, s)]
+        ax.text(mean + ci + pad, y(groups.index(labelled), i), labels[i], va="center",
+                fontsize=9, color=INK)
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.0), ncol=len(series), frameon=False,
+              fontsize=9, labelcolor=INK, handlelength=1.2)
     top = _title(fig, title, subtitle)
     fig.tight_layout(rect=(0, 0, 1, top))
     _save(fig, name)
