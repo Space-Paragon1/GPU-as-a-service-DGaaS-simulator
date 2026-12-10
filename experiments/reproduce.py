@@ -218,7 +218,7 @@ def fig_baseline(agg: pd.DataFrame) -> None:
             ("utilization", "Utilization")],
            "baseline", "Schedulers vs load on one 16-GPU node",
            "Mean over 10 seeds of 2,000 jobs, with 95% CI bands. "
-           "Six of the nine schedulers; all nine are in baseline.csv.")
+           "Six of the ten schedulers; all ten are in baseline.csv.")
 
 
 def fig_fragmentation(agg: pd.DataFrame) -> None:

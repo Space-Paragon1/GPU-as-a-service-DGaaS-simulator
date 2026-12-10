@@ -16,6 +16,23 @@
     "utilization": 0.7895552635088248,
     "wasted_gpu_time": 0.0
   },
+  "conservative": {
+    "avg_slowdown": 1.8471494519148755,
+    "avg_wait": 4.892520098897152,
+    "billed_cost": 6743.475410688497,
+    "cost_per_work": 1.266535790738634,
+    "fair_share_gap": 0.19594004308568316,
+    "jain_slowdown": 0.9958578404857545,
+    "jobs_finished": 400,
+    "max_wait": 26.195183454704193,
+    "p95_wait": 20.20160746222644,
+    "preemptions": 0,
+    "sim_end_time": 533.8033101001807,
+    "sla_deadline_violations": 30,
+    "sla_wait_violations": 35,
+    "utilization": 0.7895552635088257,
+    "wasted_gpu_time": 0.0
+  },
   "edf": {
     "avg_slowdown": 1.6067356550627687,
     "avg_wait": 3.3317664045503523,

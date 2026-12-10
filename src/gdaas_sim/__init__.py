@@ -10,6 +10,7 @@ __all__ = [
     "FIFOScheduler", "SJFScheduler", "TenantFairScheduler",
     "EDFScheduler", "PriorityScheduler", "RoundRobinScheduler",
     "EASYBackfillScheduler",
+    "ConservativeBackfillScheduler",
     "MetricsCollector",
     "WorkloadConfig", "generate_synthetic", "TraceWorkload", "load_trace",
     "ExperimentConfig",
@@ -23,6 +24,7 @@ from gdaas_sim.metrics.collector import MetricsCollector
 from gdaas_sim.runner import SCHEDULERS, RunResult, register_scheduler, run_one, summarize
 from gdaas_sim.scheduler.backfill import EASYBackfillScheduler
 from gdaas_sim.scheduler.base import SchedulerBase
+from gdaas_sim.scheduler.conservative import ConservativeBackfillScheduler
 from gdaas_sim.scheduler.edf import EDFScheduler
 from gdaas_sim.scheduler.fair_share import TenantFairScheduler
 from gdaas_sim.scheduler.fifo import FIFOScheduler

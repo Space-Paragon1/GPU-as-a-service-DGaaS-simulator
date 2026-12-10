@@ -6,6 +6,7 @@ All notable changes to this project. The format follows [Keep a Changelog](https
 
 ### Added
 - A warm-up cutoff, `warmup_jobs` (in a config, as `--warmup_jobs` or in `run_one`). It leaves each run's first N arrivals out of the job statistics and measures utilization and the fair-share gap from the next arrival on, so results describe the steady state rather than the empty cluster at the start. Each run's summary has new `warmup_jobs` and `warmup_time` columns. With the default of 0, results are unchanged.
+- Conservative Backfill, as the `conservative` scheduler (`ConservativeBackfillScheduler`). Every waiting job holds a reservation, so unlike EASY Backfill no job is delayed by one that arrived after it, except for tenants with a quota. The `depth` option limits reservations to the first N waiting jobs, as SLURM's `bf_max_job_test` does; `depth: 1` gives the same schedules as EASY Backfill. It is in the default sweep (now 200 runs), the dashboard and the runtime-estimates results.
 
 ## [1.0.1] - 2026-12-10
 

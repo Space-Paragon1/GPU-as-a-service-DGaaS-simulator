@@ -17,6 +17,7 @@ from gdaas_sim.cluster.cluster import build_cluster
 from gdaas_sim.metrics.collector import MetricsCollector
 from gdaas_sim.scheduler.backfill import EASYBackfillScheduler
 from gdaas_sim.scheduler.base import SchedulerBase
+from gdaas_sim.scheduler.conservative import ConservativeBackfillScheduler
 from gdaas_sim.scheduler.edf import EDFScheduler
 from gdaas_sim.scheduler.fair_share import TenantFairScheduler
 from gdaas_sim.scheduler.fifo import FIFOScheduler
@@ -39,6 +40,7 @@ SCHEDULERS: Dict[str, Callable[..., SchedulerBase]] = {
     "priority":         PriorityScheduler,
     "rr":               RoundRobinScheduler,
     "backfill":         EASYBackfillScheduler,
+    "conservative":     ConservativeBackfillScheduler,
     "priority-preempt": partial(PriorityScheduler, preemptive=True),
     "edf-preempt":      partial(EDFScheduler, preemptive=True),
 }
@@ -51,6 +53,7 @@ SCHEDULER_LABELS: Dict[str, str] = {
     "priority":         "Priority",
     "rr":               "Round Robin",
     "backfill":         "EASY Backfill",
+    "conservative":     "Conservative Backfill",
     "priority-preempt": "Priority (preemptive)",
     "edf-preempt":      "EDF (preemptive)",
 }

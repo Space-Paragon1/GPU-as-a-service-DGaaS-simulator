@@ -15,6 +15,7 @@ schedulers:
   - priority
   - rr
   - backfill
+  - conservative
   - priority-preempt
   - edf-preempt
 

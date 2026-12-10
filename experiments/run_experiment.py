@@ -61,6 +61,7 @@ COLORS = {
     "backfill": "#E91E63",
     "priority-preempt": "#673AB7",
     "edf-preempt":      "#795548",
+    "conservative":     "#607D8B",
 }
 
 PLOT_METRICS = [

@@ -6,7 +6,7 @@ base:
   n_jobs: 2000
   seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
   loads: [0.9]
-  schedulers: [fifo, sjf, backfill]
+  schedulers: [fifo, sjf, backfill, conservative]
 runs:
   exact estimates:
     workload: {estimate_factor: 1.0}

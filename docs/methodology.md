@@ -106,7 +106,7 @@ Two caveats apply to every result:
 
 ## Schedulers see estimates, not durations
 
-Policies that plan ahead (SJF and EASY Backfill) rank and reserve using `Job.runtime_estimate`, the runtime the user asked for. The engine always runs the true duration. With `estimate_factor` = 1 (the default) the two are equal, which flatters those schedulers; real users overestimate, often by several times.
+Policies that plan ahead (SJF, EASY Backfill and Conservative Backfill) rank and reserve using `Job.runtime_estimate`, the runtime the user asked for. The engine always runs the true duration. With `estimate_factor` = 1 (the default) the two are equal, which flatters those schedulers; real users overestimate, often by several times.
 
 ## How the simulator is checked
 

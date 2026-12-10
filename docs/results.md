@@ -25,12 +25,13 @@ Every scheduler on one 16-GPU node, 10 seeds of 2,000 jobs per load point ([`bas
 | Priority | 0.25 | 1.29 | 4.4 ± 0.9 | 16 ± 7 | 499 ± 186 |
 | Round Robin | 0.32 | 1.86 | 7.3 ± 1.6 | 30 ± 15 | 137 ± 26 |
 | EASY Backfill | 0.32 | 1.73 | 6.6 ± 1.5 | 23 ± 10 | **72 ± 17** |
+| Conservative Backfill | 0.33 | 1.81 | 6.9 ± 1.5 | 24 ± 11 | 72 ± 18 |
 | Priority (preemptive) | 0.11 | 0.64 | 2.5 ± 0.5 | 9.6 ± 4.5 | 304 ± 139 |
 | EDF (preemptive) | 0.19 | 1.07 | 4.0 ± 0.8 | 13 ± 5 | 158 ± 40 |
 
 - At half load every scheduler keeps the average wait under half a time unit. The differences only open up above about 0.85.
 - **Cutting the average wait raises the worst case.** SJF has among the lowest average waits (7.4 at ρ = 0.95, a fifth of FIFO's 41), but its longest wait is 8× FIFO's. Long jobs keep getting passed over. Pass `starvation_threshold` to bound this; the [tutorial](custom-scheduler.md) shows the trade-off.
-- **EASY Backfill is the only scheduler better than FIFO on both counts:** about half FIFO's average wait, and the lowest maximum wait of all nine at every load. Its reservation guarantees the oldest job a start time.
+- **Only the two backfilling schedulers are better than FIFO on both counts:** about half FIFO's average wait at ρ = 0.95, and the lowest maximum waits of all ten at every load. EASY Backfill's reservation guarantees the oldest job a start time; Conservative Backfill gives every waiting job one. That costs it a little backfilling (average wait 24 vs 23 at ρ = 0.95) and gains nothing measurable on the worst case: the two maximum waits are within 2% of each other at every load, well inside the CIs.
 - **Utilization barely separates them.** At ρ ≤ 0.85 every scheduler's utilization is within 0.02 of the offered load (the preemptive ones slightly above, from restart overhead). At 0.95 they span 0.92 (FIFO, SJF) to 0.96 (Priority (preemptive)), with CIs of ±0.01–0.02. Judging schedulers by utilization alone would miss nearly everything above.
 - Even with 10 seeds of 2,000 jobs, FIFO's average wait at 0.95 is ±50%. Near saturation, single runs aren't evidence.
 
@@ -79,7 +80,7 @@ Bursts multiply FIFO's average wait 11× at the same average load. Capacity plan
 
 ## 5. Overestimated runtimes barely hurt SJF or backfilling
 
-SJF and EASY Backfill plan with each job's runtime estimate. Here estimates are either exact or the true runtime times a random factor from 1 to 3, on 4 nodes × 4 GPUs at ρ = 0.9 ([`estimates.yaml`](../experiments/results/estimates.yaml)):
+SJF and the two backfilling schedulers plan with each job's runtime estimate. Here estimates are either exact or the true runtime times a random factor from 1 to 3, on 4 nodes × 4 GPUs at ρ = 0.9 ([`estimates.yaml`](../experiments/results/estimates.yaml)):
 
 ![Average wait with exact and overestimated runtimes](results/estimates.png)
 
@@ -88,8 +89,9 @@ SJF and EASY Backfill plan with each job's runtime estimate. Here estimates are 
 | FIFO (ignores estimates) | 88 ± 32 | 88 ± 32 |
 | SJF | 10.1 ± 3.1 | 10.7 ± 3.9 |
 | EASY Backfill | 10.5 ± 2.5 | 10.4 ± 2.5 |
+| Conservative Backfill | 11.8 ± 3.0 | 11.2 ± 2.9 |
 
-Neither changes beyond its CI. A random overestimate mostly preserves the order of jobs, and backfilling with longer estimates is merely more cautious. Backfill's longest wait did rise (58 → 69). This matches what Mu'alem and Feitelson found for EASY backfilling on real HPC workloads (IEEE TPDS, 2001). Real estimate errors aren't uniform, though: users round up to round numbers and to queue limits, which this experiment doesn't model.
+None changes beyond its CI. (The figure leaves out Conservative Backfill, which is in `estimates.csv`.) A random overestimate mostly preserves the order of jobs, and backfilling with longer estimates is merely more cautious. The backfilling schedulers' longest waits did rise: EASY's from 58 to 69, Conservative's from 55 to 72. This matches what Mu'alem and Feitelson found for EASY backfilling on real HPC workloads (IEEE TPDS, 2001). Real estimate errors aren't uniform, though: users round up to round numbers and to queue limits, which this experiment doesn't model.
 
 ## 6. On a real trace, the differences grow by an order of magnitude
 
