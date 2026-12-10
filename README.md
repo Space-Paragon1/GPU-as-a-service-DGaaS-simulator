@@ -4,7 +4,7 @@
 
 Built in Python 3.10+ with **no simulation framework dependencies** — just a heap-based event loop, pluggable schedulers, and clean metrics collection.
 
-**Documentation:** [Results](docs/results.md) · [Methodology](docs/methodology.md) (model, assumptions, metric definitions) · [Write your own scheduler](docs/custom-scheduler.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md)
+**[Try the live dashboard](https://gpu-as-a-service-dgaas-simulator-8phtppzdt9e8u4ajzs4rhb.streamlit.app/)** · **Documentation:** [Results](docs/results.md) · [Methodology](docs/methodology.md) (model, assumptions, metric definitions) · [Write your own scheduler](docs/custom-scheduler.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md)
 
 ## Results
 
@@ -306,7 +306,7 @@ Adjust nodes, GPUs per node, GPU type, placement, offered load, tenants, service
 - Per-tier wait and SLA violations
 - Per-job records (including node and preemptions) with CSV download
 
-To deploy it on [Streamlit Community Cloud](https://streamlit.io/cloud), create an app from this repository with `dashboard/app.py` as the main file and Python 3.10 or later. The cloud installs `requirements.txt`, which installs the simulator with its dashboard extra.
+A live copy runs on Streamlit Community Cloud: **[open the dashboard](https://gpu-as-a-service-dgaas-simulator-8phtppzdt9e8u4ajzs4rhb.streamlit.app/)**. To deploy your own, for example from a fork, create an app on [Streamlit Community Cloud](https://streamlit.io/cloud) with `dashboard/app.py` as the main file and Python 3.10 or later. The cloud installs `requirements.txt`, which installs the simulator with its dashboard extra.
 
 ### Run the test suite
 

@@ -117,7 +117,7 @@ These features make it a GPU-as-a-Service simulator rather than a generic batch 
 
 ### Phase 5: Ship v1.0
 
-- [ ] **M** Dashboard on the shared runner: `rho` slider, workload knobs, the new fairness tab, a CSV download. Deploy to Streamlit Community Cloud. *The dashboard part was done in Phases 1–3. `requirements.txt` lets Streamlit Community Cloud install it, and a clean install from it runs the dashboard. The deploy itself is still to do: it needs the owner's Streamlit account*
+- [x] **M** Dashboard on the shared runner: `rho` slider, workload knobs, the new fairness tab, a CSV download. Deploy to Streamlit Community Cloud. *The dashboard part was done in Phases 1–3. It's deployed at [gpu-as-a-service-dgaas-simulator-8phtppzdt9e8u4ajzs4rhb.streamlit.app](https://gpu-as-a-service-dgaas-simulator-8phtppzdt9e8u4ajzs4rhb.streamlit.app/), installed from `requirements.txt`, and the README links to it*
 - [x] **M** Docs: a methodology page (model assumptions, metric definitions), "write your own scheduler" tutorial. *[`docs/methodology.md`](docs/methodology.md) and [`docs/custom-scheduler.md`](docs/custom-scheduler.md). The tutorial's code runs in the test suite, which checks its printed output, and `register_scheduler()` was added for it*
 - [x] **M** Results write-up: the headline findings from the final sweep, with plots. *[`docs/results.md`](docs/results.md): six experiments, each a committed config in `experiments/results/`. `python experiments/reproduce.py` regenerates every figure and table in about 80 s*
 - [ ] **S** `CHANGELOG.md`, tag `v1.0.0`. *Stretch:* publish to PyPI. *[`CHANGELOG.md`](CHANGELOG.md) covers 0.2.0 to now. The tag and PyPI are still to do*
