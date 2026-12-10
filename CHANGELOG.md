@@ -1,0 +1,80 @@
+# Changelog
+
+All notable changes to this project. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+Phase 5 of the [roadmap](ROADMAP.md): documentation and results for v1.0.
+
+### Added
+- [`docs/methodology.md`](docs/methodology.md): what the simulator models and leaves out, the exact definition of every metric, how confidence intervals are computed, and known limitations.
+- [`docs/custom-scheduler.md`](docs/custom-scheduler.md): a tutorial for writing schedulers, whose code runs as part of the test suite.
+- [`docs/results.md`](docs/results.md): findings from six experiments. `python experiments/reproduce.py` regenerates every figure and table from the configs in `experiments/results/`.
+- `register_scheduler()` adds a custom scheduler to the registry, so `run_one`, sweeps and configs accept it by name. `SchedulerBase` and `RankedScheduler` are exported from the package.
+- `requirements.txt`, so the dashboard can be deployed to Streamlit Community Cloud.
+
+## [0.6.0] - 2026-12-09
+
+Phase 4: workloads and experiments.
+
+### Added
+- Trace replay: `TraceWorkload` replays windows of a CSV trace, with column mapping, cleaning, `time_scale` and `max_gpus`. Arrivals play as recorded or are rescaled to a target load. An experiment config takes a `trace` section, and the CLI a `--trace` flag.
+- `python -m gdaas_sim.workloads.pai` converts the Alibaba PAI 2020 GPU trace. The replay reproduces the trace's 714,903 completed GPU jobs and its recorded load.
+- Diurnal and bursty arrival patterns (`WorkloadConfig.arrival_pattern`), at the same mean rate as Poisson.
+- Parallel sweeps (`gdaas_sim.sweep.run_sweep`, CLI `--workers`). Results don't depend on the number of workers.
+- Each experiment writes to its own directory: `config.yaml` (reruns the sweep), `run.json`, `results.csv`, `summary.csv` and plots.
+- 95% confidence intervals over seeds (`gdaas_sim.stats`) in the summary table, `summary.csv` and as bands on plots.
+- `benchmarks/bench.py`: wall time per scheduler on 100k jobs.
+
+### Changed
+- The default number of seeds is 5 (was 3).
+- CLI output goes to `<outdir>/<timestamp>[-<run_name>]/` instead of directly into `<outdir>`.
+- The summary's `n_jobs` is the number of jobs simulated, and `arrival_rate` the mean rate of the workload as replayed.
+
+### Fixed
+- SJF, EDF, Priority, Fair Share and EASY Backfill no longer re-check every queued job at each decision. With long queues (bursty arrivals, 100k jobs) they took 80–227 s; they now take 3–10 s, with identical results.
+
+## [0.5.0] - 2026-12-09
+
+Phases 0–3 of the roadmap: foundation, trustworthy metrics, scheduler fidelity and the service layer. Phases 0–2 were planned as 0.2.1, 0.3.0 and 0.4.0 but merged without a version bump, so they are part of this release. **Results aren't comparable with 0.2.0:** several fixes change the reported numbers.
+
+### Added
+- Node topology: a cluster is a set of nodes, and a job's GPUs must be on one node. Best-, first- and worst-fit placement.
+- Heterogeneous GPU types with speeds and prices (`gpu`, `A100`, `H100`, `L4`, or custom).
+- A cost model: billed cost per job, tenant and tier; fleet capacity cost; cost per unit of work; a cost-vs-wait plot.
+- Service tiers (gold, silver, bronze, spot) per tenant, and per-tenant GPU quotas.
+- Preemption: `priority-preempt` and `edf-preempt`, checkpoint and kill modes, restart overhead, and wasted-GPU-time and useful-utilization metrics.
+- Runtime estimates (`Job.estimated_duration`, `WorkloadConfig.estimate_factor`). SJF and EASY Backfill plan with estimates only.
+- Anti-starvation `starvation_threshold` for SJF, EDF and Priority; decayed usage (`half_life`) and `weights` for Fair Share.
+- Metrics: bounded slowdown, max wait, Jain's index over per-tenant slowdown, fair-share gap, per-tier metrics, unfinished jobs at a cutoff.
+- A shared runner (`run_one`, `SCHEDULERS`) used by the CLI, the dashboard and the tests; a strict YAML config; a sweep by offered load ρ.
+- A golden-results test, GitHub Actions CI (ruff and pytest on Python 3.10–3.12), and an MIT license.
+
+### Changed
+- `duration_mean` is now the mean of the lognormal. It was the median, so with the default spread jobs ran about 38% longer on average than configured.
+- The default sweep uses offered loads 0.5–0.95, instead of arrival rates that mixed 31% load with 140% overload.
+- The primary fairness metric is Jain's index over per-tenant slowdown. The old index over GPU-time (`jain_gpu_time`) is fixed by the workload once every job finishes, so it doesn't depend on the scheduler.
+- EASY Backfill implements both backfill rules, including the "extra GPUs" rule.
+- `GPUCluster.allocate` and `release` take the job instead of a GPU count.
+
+### Fixed
+- Jobs that could never fit deadlocked silently. They are now rejected before the run, and stalls raise `SimulationStallError`.
+- `end_time` cutoffs dropped still-waiting jobs from the statistics.
+- The CLI and dashboard computed metrics separately and disagreed on P95.
+- A bad YAML config was silently replaced by the defaults.
+- `SimEngine` couldn't be reused for a second run.
+
+## [0.2.0] - 2026-02-18
+
+The original simulator: a heap-based event engine, seven schedulers (FIFO, SJF, Fair Share, EDF, Priority, Round Robin, EASY Backfill), SLA tracking, a CLI sweep runner, a Streamlit dashboard and a YAML config.
+
+### Fixed
+- Wait and turnaround times were recorded twice per job.
+- SJF corrupted its queue order when re-inserting skipped jobs.
+- Fair Share removed jobs from its queue with a linear scan.
+- GPU utilization was always reported as 0.
+
+[Unreleased]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/6a1c2e1...HEAD
+[0.6.0]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/201d40a...6a1c2e1
+[0.5.0]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/8396cc5...201d40a
+[0.2.0]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/tree/8396cc5

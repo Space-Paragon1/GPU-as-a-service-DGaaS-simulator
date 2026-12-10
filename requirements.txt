@@ -1,0 +1,4 @@
+# For Streamlit Community Cloud, which installs this file before running
+# dashboard/app.py: the simulator from this repository, with the dashboard extra.
+# For local development, use: pip install -e ".[dev,dashboard]"
+.[dashboard]
