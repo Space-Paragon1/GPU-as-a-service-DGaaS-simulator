@@ -1,6 +1,8 @@
 """Shared pytest fixtures for GDaaS Simulator tests."""
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from gdaas_sim.cluster.cluster import GPUCluster
@@ -28,6 +30,19 @@ def make_job(
         deadline=deadline,
         max_wait=max_wait,
     )
+
+
+@pytest.fixture(autouse=True)
+def restore_main_module():
+    """
+    Streamlit's AppTest replaces sys.modules["__main__"] with the dashboard
+    script and leaves it there. Worker processes started with "spawn" (the
+    default on macOS) re-run __main__, so a later parallel sweep would run the
+    dashboard in each worker and crash. Put the real __main__ back after each test.
+    """
+    main = sys.modules["__main__"]
+    yield
+    sys.modules["__main__"] = main
 
 
 @pytest.fixture

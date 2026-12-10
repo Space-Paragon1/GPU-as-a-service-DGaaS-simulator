@@ -85,17 +85,41 @@ def test_cli_end_to_end(tmp_path):
     outdir = tmp_path / "out"
     proc = subprocess.run(
         [sys.executable, str(REPO_ROOT / "experiments" / "run_experiment.py"),
-         "--n_jobs", "60", "--seeds", "1", "--loads", "0.6", "0.9",
-         "--schedulers", "fifo", "backfill", "--outdir", str(outdir)],
+         "--n_jobs", "60", "--seeds", "1", "2", "--loads", "0.6", "0.9",
+         "--schedulers", "fifo", "backfill", "--outdir", str(outdir), "--run_name", "smoke",
+         "--workers", "2"],
+        capture_output=True, text=True, timeout=180,
+    )
+    assert proc.returncode == 0, proc.stderr
+    (run_dir,) = outdir.iterdir()  # each run gets its own directory
+    assert run_dir.name.endswith("-smoke")
+    df = pd.read_csv(run_dir / "results.csv")
+    assert len(df) == 8
+    assert set(df["scheduler"]) == {"fifo", "backfill"}
+    assert sorted(df["load"].round(6).unique()) == [0.6, 0.9]
+    summary = pd.read_csv(run_dir / "summary.csv")
+    assert len(summary) == 4 and set(summary["seeds"]) == {2}
+    assert {"avg_wait", "avg_wait_ci95"} <= set(summary.columns)
+    for name in ("avg_slowdown.png", "cost_tradeoff.png", "config.yaml", "run.json"):
+        assert (run_dir / name).exists(), name
+    assert "95% CI" in proc.stdout
+
+
+def test_cli_replays_a_trace(tmp_path):
+    trace = tmp_path / "trace.csv"
+    trace.write_text("arrival_time,duration,gpus_required\n"
+                     + "".join(f"{i * 3},{5 + i % 7},{1 + i % 2}\n" for i in range(40)))
+    proc = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "experiments" / "run_experiment.py"),
+         "--trace", str(trace), "--n_jobs", "20", "--seeds", "0", "1", "--total_gpus", "4",
+         "--schedulers", "fifo", "--workers", "1", "--outdir", str(tmp_path / "out")],
         capture_output=True, text=True, timeout=120,
     )
     assert proc.returncode == 0, proc.stderr
-    df = pd.read_csv(outdir / "results.csv")
-    assert len(df) == 4
-    assert set(df["scheduler"]) == {"fifo", "backfill"}
-    assert sorted(df["load"].round(6).unique()) == [0.6, 0.9]
-    assert (outdir / "avg_slowdown.png").exists()
-    assert (outdir / "cost_tradeoff.png").exists()
+    assert "trace.csv: 40 jobs, windows of 20" in proc.stdout
+    (run_dir,) = (tmp_path / "out").iterdir()
+    df = pd.read_csv(run_dir / "results.csv")
+    assert list(df["n_jobs"]) == [20, 20] and list(df["seed"]) == [0, 1]
 
 
 def test_cli_bad_config_exits_with_error(tmp_path):
