@@ -123,16 +123,20 @@ def _mean(xs: Sequence[float]) -> Optional[float]:
 def summarize(metrics: MetricsCollector, total_gpus: int, sim_end: float) -> Dict[str, Any]:
     """Turn a finished MetricsCollector into a flat dict of headline metrics."""
     all_waits = list(metrics.wait_times) + list(metrics.unfinished_waits)
+    span = sim_end - metrics.warmup  # utilization covers [warmup, end]
     return {
         "sim_end_time":            sim_end,
         "jobs_arrived":            metrics.arrivals,
         "jobs_finished":           metrics.finishes,
         "jobs_unfinished":         metrics.jobs_unfinished,
-        "utilization":             (metrics.busy_gpu_time / (total_gpus * sim_end))
-                                   if sim_end > 0 else 0.0,
+        # Jobs that arrived before warmup_time are left out of the job statistics
+        "warmup_jobs":             metrics.warmup_arrivals,
+        "warmup_time":             metrics.warmup,
+        "utilization":             (metrics.busy_gpu_time / (total_gpus * span))
+                                   if span > 0 else 0.0,
         # Excludes GPU-time wasted on restart overhead and work lost to preemption
         "useful_utilization":      ((metrics.busy_gpu_time - metrics.wasted_gpu_time)
-                                    / (total_gpus * sim_end)) if sim_end > 0 else 0.0,
+                                    / (total_gpus * span)) if span > 0 else 0.0,
         "avg_wait":                _mean(metrics.wait_times),
         "p50_wait":                percentile(metrics.wait_times, 50),
         "p95_wait":                percentile(metrics.wait_times, 95),
@@ -179,6 +183,7 @@ def run_one(
     scheduler_params: Optional[Dict[str, Any]] = None,
     engine_params: Optional[Dict[str, Any]] = None,
     cluster: Optional[Dict[str, Any]] = None,
+    warmup_jobs: int = 0,
 ) -> RunResult:
     """
     Generate the workload, simulate it under ``scheduler`` and summarize the run.
@@ -189,15 +194,33 @@ def run_one(
     (node groups, GPU types, placement; see ``gdaas_sim.cluster.build_cluster``).
     ``scheduler_params`` are passed to the scheduler's constructor and
     ``engine_params`` to SimEngine's (``restart_overhead``, ``preemption_mode``).
+
+    ``warmup_jobs`` leaves the first arrivals out of the results, so they
+    describe the steady state rather than the empty cluster at the start.
+    Measurement starts when job number ``warmup_jobs + 1`` arrives (counting
+    from 1): earlier jobs are excluded from the job statistics, and utilization
+    and the fair-share gap cover only the time from then on. The summary's
+    ``warmup_jobs`` is how many were excluded, which is fewer than asked if
+    several jobs arrive at that same instant.
     """
     if workload is None:
         raise ValueError("run_one needs a workload")
+    if warmup_jobs < 0:
+        raise ValueError(f"warmup_jobs must be >= 0, got {warmup_jobs}")
     gpu_cluster = build_cluster(total_gpus, cluster)
     total_gpus = gpu_cluster.total_gpus
     sched = make_scheduler(scheduler, **(scheduler_params or {}))
     jobs = workload.generate()
+    warmup = 0.0
+    if warmup_jobs:
+        if warmup_jobs >= len(jobs):
+            raise ValueError(
+                f"warmup_jobs ({warmup_jobs}) must be less than the number of jobs ({len(jobs)})"
+            )
+        warmup = sorted(j.arrival_time for j in jobs)[warmup_jobs]
     # Fair-share entitlements use the scheduler's tenant weights, if it has any
-    metrics = MetricsCollector(tenant_weights=getattr(sched, "weights", None) or None)
+    metrics = MetricsCollector(tenant_weights=getattr(sched, "weights", None) or None,
+                               warmup=warmup)
     engine = SimEngine(**(engine_params or {}))
     engine.run(jobs=jobs, cluster=gpu_cluster, scheduler=sched, metrics=metrics,
                end_time=end_time)

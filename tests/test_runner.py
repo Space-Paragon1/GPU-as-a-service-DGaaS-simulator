@@ -15,7 +15,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 SUMMARY_KEYS = {
     "scheduler", "scheduler_label", "seed", "load", "arrival_rate", "total_gpus", "n_jobs",
-    "sim_end_time", "jobs_arrived", "jobs_finished", "jobs_unfinished", "utilization",
+    "sim_end_time", "jobs_arrived", "jobs_finished", "jobs_unfinished", "warmup_jobs",
+    "warmup_time", "utilization",
     "avg_wait", "p50_wait", "p95_wait", "p99_wait", "max_wait", "avg_turnaround",
     "avg_slowdown", "p95_slowdown", "sla_wait_violations", "sla_deadline_violations",
     "jain_slowdown", "jain_gpu_time", "fair_share_gap", "preemptions", "wasted_gpu_time",

@@ -5,6 +5,7 @@
 # use the cluster section below instead.
 total_gpus: 16
 n_jobs: 800
+# warmup_jobs: 100            # leave each run's first 100 arrivals out of the results
 
 schedulers:
   - fifo

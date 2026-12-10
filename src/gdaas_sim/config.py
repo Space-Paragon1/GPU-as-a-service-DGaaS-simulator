@@ -68,6 +68,7 @@ class ExperimentConfig:
 
     total_gpus: Optional[int] = None  # 16 unless cluster nodes are given
     n_jobs: Optional[int] = 800
+    warmup_jobs: int = 0  # first arrivals left out of the results (see run_one)
     schedulers: List[str] = field(default_factory=_all_schedulers)
     seeds: List[int] = field(default_factory=lambda: list(DEFAULT_SEEDS))
     loads: Optional[List[float]] = None
@@ -107,6 +108,12 @@ class ExperimentConfig:
             raise ValueError("n_jobs must be set for a synthetic workload")
         if self.n_jobs is not None and self.n_jobs < 1:
             raise ValueError(f"n_jobs must be >= 1, got {self.n_jobs}")
+        if not isinstance(self.warmup_jobs, int) or self.warmup_jobs < 0:
+            raise ValueError(f"warmup_jobs must be an integer >= 0, got {self.warmup_jobs!r}")
+        if self.n_jobs is not None and self.warmup_jobs >= self.n_jobs:
+            raise ValueError(
+                f"warmup_jobs ({self.warmup_jobs}) must be less than n_jobs ({self.n_jobs})"
+            )
         if self.workers is not None and self.workers < 1:
             raise ValueError(f"workers must be >= 1, got {self.workers}")
         if not self.seeds:

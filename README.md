@@ -259,6 +259,7 @@ A YAML config sets the sweep, the workload, per-scheduler options and engine set
 ```yaml
 total_gpus: 16
 n_jobs: 800
+warmup_jobs: 100                    # optional: leave each run's first 100 arrivals out of the results
 schedulers: [fifo, sjf, fair, backfill, priority-preempt]   # default: all
 seeds: [1, 2, 3, 4, 5]              # the default; results get 95% CIs over seeds
 loads: [0.5, 0.7, 0.85, 0.95]       # or arrival_rates: [...]

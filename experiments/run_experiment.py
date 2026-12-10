@@ -237,6 +237,8 @@ def parse_config(argv: Optional[List[str]] = None) -> ExperimentConfig:
                     help="GPUs on a single node (default 16; use a config for nodes)")
     ap.add_argument("--n_jobs",        type=int,   default=800,
                     help="Jobs per run (for --trace: jobs per trace window)")
+    ap.add_argument("--warmup_jobs",   type=int,   default=0,
+                    help="Leave the first N arrivals of each run out of the results")
     ap.add_argument("--seeds",         type=int,   nargs="+", default=list(DEFAULT_SEEDS))
     ap.add_argument("--trace",         default=None,
                     help="Replay this trace CSV (columns arrival_time, duration, "
@@ -264,6 +266,7 @@ def parse_config(argv: Optional[List[str]] = None) -> ExperimentConfig:
     return ExperimentConfig(
         total_gpus=args.total_gpus,
         n_jobs=args.n_jobs,
+        warmup_jobs=args.warmup_jobs,
         schedulers=args.schedulers,
         seeds=args.seeds,
         loads=args.loads,

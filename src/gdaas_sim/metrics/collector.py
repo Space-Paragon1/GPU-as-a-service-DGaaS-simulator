@@ -62,6 +62,14 @@ class MetricsCollector:
     sla_wait_violations: int = 0
     sla_deadline_violations: int = 0
 
+    # Warm-up cutoff: measurement starts at this time. Jobs that arrive earlier
+    # are left out of every job statistic (waits, slowdowns, SLAs, fairness,
+    # tiers), and utilization and the fair-share gap cover [warmup, end] only.
+    # Preemptions and wasted GPU-time count from the cutoff. Run counts
+    # (arrivals, finishes, unfinished) and cost totals cover the whole run.
+    warmup: float = 0.0
+    warmup_arrivals: int = 0  # jobs that arrived before the cutoff
+
     # Bounded slowdown uses max(runtime, slowdown_tau) as the denominator so that
     # very short jobs don't produce huge, meaningless slowdowns. In simulator
     # time units; the default workload has a mean job duration of 10.
@@ -129,9 +137,9 @@ class MetricsCollector:
 
     def _record_interval(self, now: float) -> None:
         """Integrate GPU usage (and the fair-share gap) over [last_time, now]."""
-        dt = now - self.last_time
-        if dt < 0:
+        if now < self.last_time:
             raise ValueError("Time went backwards")
+        dt = max(0.0, now - max(self.last_time, self.warmup))  # the part after warm-up
         self.busy_gpu_time += self._current_busy_gpus * dt
         if dt > 0 and self.total_gpus and any(self._tenant_waiting.values()):
             self.contended_time += dt
@@ -167,6 +175,8 @@ class MetricsCollector:
 
     def on_job_arrival(self, job, now: float) -> None:
         self.arrivals += 1
+        if not self.measured(job):
+            self.warmup_arrivals += 1
         self._record_interval(now)
         t = job.tenant_id
         self._tenant_waiting[t] = self._tenant_waiting.get(t, 0) + job.gpus_required
@@ -195,6 +205,10 @@ class MetricsCollector:
             if getattr(job, "tier", None) is not None:
                 self.tier_cost[job.tier] = self.tier_cost.get(job.tier, 0.0) + cost
 
+    def measured(self, job) -> bool:
+        """Whether ``job`` counts toward job statistics (it arrived after warm-up)."""
+        return self.warmup <= 0 or job.arrival_time >= self.warmup
+
     def price_of(self, job) -> float:
         """
         Price per GPU per time unit billed for ``job``: its GPU type's price
@@ -205,9 +219,10 @@ class MetricsCollector:
 
     def on_job_preempt(self, job, now: float) -> None:
         """A running job was evicted and goes back to waiting."""
-        self.preemptions += 1
-        if getattr(job, "tier", None) is not None:
-            self.tier_preemptions[job.tier] = self.tier_preemptions.get(job.tier, 0) + 1
+        if now >= self.warmup:
+            self.preemptions += 1
+            if getattr(job, "tier", None) is not None:
+                self.tier_preemptions[job.tier] = self.tier_preemptions.get(job.tier, 0) + 1
         self._record_interval(now)
         self._current_busy_gpus -= job.gpus_required
         t = job.tenant_id
@@ -215,8 +230,10 @@ class MetricsCollector:
         self._tenant_waiting[t] = self._tenant_waiting.get(t, 0) + job.gpus_required
         self._close_segment(job, now)
 
-    def on_wasted_gpu_time(self, job, gpu_time: float) -> None:
-        self.wasted_gpu_time += gpu_time
+    def on_wasted_gpu_time(self, job, gpu_time: float, now: Optional[float] = None) -> None:
+        """Restart overhead or lost progress, reported at the event that caused it."""
+        if (self.last_time if now is None else now) >= self.warmup:
+            self.wasted_gpu_time += gpu_time
 
     def on_job_finish(self, job, now: float) -> None:
         self.finishes += 1
@@ -226,6 +243,10 @@ class MetricsCollector:
 
         tenant = job.tenant_id
         self._tenant_running[tenant] = self._tenant_running.get(tenant, 0) - job.gpus_required
+        self.work_done += job.duration * job.gpus_required
+        self._close_segment(job, now)
+        if not self.measured(job):
+            return
 
         if job.start_time is not None:
             wait = job.start_time - job.arrival_time
@@ -255,8 +276,6 @@ class MetricsCollector:
             self.slowdowns.append(slowdown)
             self.tenant_slowdowns.setdefault(tenant, []).append(slowdown)
 
-        self.work_done += job.duration * job.gpus_required
-        self._close_segment(job, now)
         self.finished_job_costs.append(self.job_cost.get(job.job_id, 0.0))
 
     def finalize(self, now: float, cluster, unfinished: Sequence = ()) -> None:
@@ -267,8 +286,9 @@ class MetricsCollector:
         self._record_interval(now)
         for job in unfinished:
             self.jobs_unfinished += 1
-            started = job.start_time if job.start_time is not None else now
-            self.unfinished_waits.append(started - job.arrival_time)
+            if self.measured(job):
+                started = job.start_time if job.start_time is not None else now
+                self.unfinished_waits.append(started - job.arrival_time)
             if job.job_id in self._segment_start:
                 self._close_segment(job, now)
         nodes = getattr(cluster, "nodes", None)
@@ -288,11 +308,11 @@ class MetricsCollector:
         return self.capacity_cost / self.work_done if self.work_done > 0 else None
 
     def snapshot_utilization(self, now: float, cluster) -> float:
-        """Return GPU utilization over [0, now] as a fraction in [0, 1]."""
-        if now <= 0:
+        """Return GPU utilization over [warmup, now] as a fraction in [0, 1]."""
+        if now <= self.warmup:
             return 0.0
         self._record_interval(now)
-        return self.busy_gpu_time / (cluster.total_gpus * now)
+        return self.busy_gpu_time / (cluster.total_gpus * (now - self.warmup))
 
     def jain_slowdown(self) -> Optional[float]:
         """

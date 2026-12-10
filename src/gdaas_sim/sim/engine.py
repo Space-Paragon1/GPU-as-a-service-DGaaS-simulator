@@ -223,7 +223,7 @@ class SimEngine:
                 scheduler.on_job_finish(job, now=self.time)
                 metrics.on_job_finish(job, now=self.time)
                 if overhead > 0:
-                    metrics.on_wasted_gpu_time(job, overhead * job.gpus_required)
+                    metrics.on_wasted_gpu_time(job, overhead * job.gpus_required, now=self.time)
 
             else:
                 raise ValueError(f"Unknown event kind: {ev.kind}")
@@ -349,5 +349,5 @@ class SimEngine:
 
         metrics.on_job_preempt(job, now=self.time)
         if wasted > 0:
-            metrics.on_wasted_gpu_time(job, wasted * job.gpus_required)
+            metrics.on_wasted_gpu_time(job, wasted * job.gpus_required, now=self.time)
         scheduler.on_job_preempted(job, now=self.time)

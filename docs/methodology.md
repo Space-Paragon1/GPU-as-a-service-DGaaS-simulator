@@ -65,6 +65,8 @@ with capacity in speed-1.0 GPUs (Σ GPUs × speed). For synthetic jobs, E[durati
 
 "Finished jobs" means jobs that completed within the run. Wait is measured to a job's **first** start. Time a preempted job then spends waiting again shows up in turnaround and slowdown, not in wait.
 
+**Warm-up.** With `warmup_jobs: N` (or `--warmup_jobs N`), measurement starts when job N + 1 arrives, at `warmup_time`. Jobs that arrived earlier are left out of every job statistic: waits, turnaround, slowdown, SLA violations, per-tenant fairness and per-tier metrics. Utilization, useful utilization and the fair-share gap cover only [`warmup_time`, end], and preemptions and wasted GPU-time count only events after it. The run counts (`jobs_arrived`, `jobs_finished`, `jobs_unfinished`) and the cost totals (`billed_cost`, `capacity_cost`, `cost_per_work`) still cover the whole run: a job's cost and work can't be split cleanly at the cutoff. `warmup_jobs` in the summary is how many jobs were left out. It can be fewer than N if other jobs arrive at the same instant as job N + 1, since those are all measured.
+
 | Metric | Definition |
 |--------|------------|
 | `utilization` | Busy GPU-time / (total GPUs × run length). Busy GPU-time integrates the number of GPUs held by running jobs, including restart overhead. Run length is the time of the last event (or `end_time`) |
@@ -99,7 +101,7 @@ Each seed is an independent replication. Sweeps report, per scheduler and load p
 
 Two caveats apply to every result:
 
-- **Runs are finite and start empty.** No warm-up period is removed, and each run ends when the last job finishes, including a drain period after the last arrival. With heavy-tailed durations (the PAI trace), the drain can be long, so measured utilization falls below ρ. Compare schedulers on the same workloads rather than reading such values as steady-state.
+- **Runs are finite and start empty.** By default nothing is removed from the start, when the empty cluster makes waits shorter than in steady state; set `warmup_jobs` to leave the first arrivals out (see [Metrics](#metrics)). At load 0.9 on 16 GPUs, leaving out the first 100 of 400 jobs raised FIFO's average wait in 22 of 30 seeds. Each run also ends when the last job finishes, including a drain period after the last arrival, which no setting removes. With heavy-tailed durations (the PAI trace), the drain can be long, so measured utilization falls below ρ. Compare schedulers on the same workloads rather than reading such values as steady-state.
 - **Waits near saturation are highly variable.** At ρ = 0.95 with 800 jobs per run, FIFO's mean wait is 13.4 ± 6.7. Only differences larger than the intervals should be read as real; add seeds or jobs to narrow them.
 
 ## Schedulers see estimates, not durations

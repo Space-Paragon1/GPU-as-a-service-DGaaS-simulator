@@ -32,10 +32,12 @@ def sweep_tasks(cfg: ExperimentConfig) -> List[Task]:
 
 
 def _run_task(task: Task, total_gpus: int, scheduler_params: Dict[str, Dict[str, Any]],
-              engine: Dict[str, Any], cluster: Dict[str, Any]) -> Dict[str, Any]:
+              engine: Dict[str, Any], cluster: Dict[str, Any],
+              warmup_jobs: int = 0) -> Dict[str, Any]:
     sch, point, wl = task
     summary = run_one(sch, total_gpus, wl, scheduler_params=scheduler_params.get(sch),
-                      engine_params=engine, cluster=cluster).summary
+                      engine_params=engine, cluster=cluster,
+                      warmup_jobs=warmup_jobs).summary
     return {**summary, "point": point}
 
 
@@ -55,7 +57,7 @@ def run_sweep(cfg: ExperimentConfig, workers: Optional[int] = None,
     """
     tasks = sweep_tasks(cfg)
     workers = workers or cfg.workers or default_workers()
-    args = (cfg.total_gpus, cfg.scheduler_params, cfg.engine, cfg.cluster)
+    args = (cfg.total_gpus, cfg.scheduler_params, cfg.engine, cfg.cluster, cfg.warmup_jobs)
     rows: List[Optional[Dict[str, Any]]] = [None] * len(tasks)
 
     if workers == 1 or len(tasks) <= 1:

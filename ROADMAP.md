@@ -19,7 +19,7 @@ Measured on 16 GPUs, 800 jobs, seed 1, unless noted.
 **Status (2026-12-09):** Phases 0 and 1 (merged in PR #1) fixed #1–#6, #11, #12 and #14. Phase 2
 (PR #2) fixed #7, #8, #9 and #10. Phase 3, the service layer, is done apart from the MIG stretch
 goal. Phase 4, workloads and experiments, is done and fixed #13 with per-run output directories.
-Phase 5 added the docs, the results write-up, the changelog and the deployed dashboard, and was released as v1.0.0. The test suite has 435 tests at 99% coverage. The definition of done below is met. The one metric that doesn't respond to the scheduler, `jain_gpu_time`, is kept only for comparison, and the methodology page says so. The unchecked items that remain are optional: a warm-up cutoff, Conservative Backfill, MIG partitioning and publishing to PyPI.
+Phase 5 added the docs, the results write-up, the changelog and the deployed dashboard, and was released as v1.0.0. The test suite has 435 tests at 99% coverage. The definition of done below is met. The one metric that doesn't respond to the scheduler, `jain_gpu_time`, is kept only for comparison, and the methodology page says so. The unchecked items that remain are optional: Conservative Backfill, MIG partitioning and publishing to PyPI. The warm-up cutoff was added after v1.0.
 
 | # | Problem | Evidence | Where |
 |---|---------|----------|-------|
@@ -71,7 +71,7 @@ publishing any results.
 - [x] **M** Replace the fairness metric. Report Jain over per-tenant **mean slowdown** (or mean wait), plus a per-tenant wait breakdown. Keep GPU-time share as a secondary metric (#1)
 - [x] **S** Add bounded slowdown (`(wait + run) / max(run, tau)`, tau = 1 time unit), max wait (to surface starvation, #8), makespan (`sim_end_time`)
 - [x] **S** Count censored jobs: report `jobs_unfinished` and their waits-so-far when `end_time` cuts a run short (#6)
-- [ ] **S** Optional warm-up cutoff so steady-state metrics exclude the empty-cluster start *(deferred: not needed for the exit criteria)*
+- [x] **S** Optional warm-up cutoff so steady-state metrics exclude the empty-cluster start *(deferred: not needed for the exit criteria. Added after v1.0 as `warmup_jobs`: measurement starts when job N + 1 arrives. Job statistics leave out earlier jobs; utilization and the fair-share gap cover the time from then on. Cost totals stay whole-run)*
 
 **One runner for everything**
 - [x] **M** New `gdaas_sim/runner.py` with a `SCHEDULERS` registry, `run_one(config) -> RunResult` and `summarize()`. The CLI, the dashboard and the runner/golden tests all use it, with one percentile implementation (`numpy.percentile`) (#11)

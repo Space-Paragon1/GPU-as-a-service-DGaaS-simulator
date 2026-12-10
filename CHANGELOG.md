@@ -4,6 +4,9 @@ All notable changes to this project. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+- A warm-up cutoff, `warmup_jobs` (in a config, as `--warmup_jobs` or in `run_one`). It leaves each run's first N arrivals out of the job statistics and measures utilization and the fair-share gap from the next arrival on, so results describe the steady state rather than the empty cluster at the start. Each run's summary has new `warmup_jobs` and `warmup_time` columns. With the default of 0, results are unchanged.
+
 ## [1.0.1] - 2026-12-10
 
 Packaging only, for publishing to PyPI. The simulator is unchanged from 1.0.0.
