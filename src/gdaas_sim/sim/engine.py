@@ -24,6 +24,11 @@ class Job:
     gpus_required: int = 1
     tenant_id: str = "tenant_0"  # NEW: multi-tenant support
 
+    # The share of one GPU the job needs, for jobs smaller than a GPU (with
+    # gpus_required = 1). It runs on a MIG instance at least this large, or
+    # takes a whole GPU. None = whole GPUs.
+    gpu_fraction: Optional[float] = None
+
     # SLA fields
     deadline: Optional[float] = None      # absolute simulation time deadline
     max_wait: Optional[float] = None      # max allowed queue wait
@@ -158,6 +163,13 @@ class SimEngine:
                 raise ValueError(
                     f"Job {j.job_id}: gpus_required must be >= 1, got {j.gpus_required}"
                 )
+            if j.gpu_fraction is not None and not (
+                0 < j.gpu_fraction < 1 and j.gpus_required == 1
+            ):
+                raise ValueError(
+                    f"Job {j.job_id}: gpu_fraction must be in (0, 1) with gpus_required 1, "
+                    f"got {j.gpu_fraction} with {j.gpus_required}"
+                )
             if not cluster.could_ever_place(j):
                 quota = cluster.quota_of(j.tenant_id)
                 if quota is not None and j.gpus_required > quota:
@@ -168,6 +180,11 @@ class SimEngine:
                 types = (
                     f" of type {'/'.join(j.allowed_gpu_types)}" if j.allowed_gpu_types else ""
                 )
+                if j.gpu_fraction is not None:
+                    raise ValueError(
+                        f"Job {j.job_id} needs {j.gpu_fraction:g} of a GPU{types}, but no "
+                        f"node has a GPU or MIG instance it can use; it could never run"
+                    )
                 raise ValueError(
                     f"Job {j.job_id} needs {j.gpus_required} GPUs{types} on one node, but "
                     f"no node in the cluster has that many; it could never run"
@@ -223,7 +240,8 @@ class SimEngine:
                 scheduler.on_job_finish(job, now=self.time)
                 metrics.on_job_finish(job, now=self.time)
                 if overhead > 0:
-                    metrics.on_wasted_gpu_time(job, overhead * job.gpus_required, now=self.time)
+                    metrics.on_wasted_gpu_time(job, overhead * cluster.held_gpus(job),
+                                               now=self.time)
 
             else:
                 raise ValueError(f"Unknown event kind: {ev.kind}")
@@ -349,5 +367,5 @@ class SimEngine:
 
         metrics.on_job_preempt(job, now=self.time)
         if wasted > 0:
-            metrics.on_wasted_gpu_time(job, wasted * job.gpus_required, now=self.time)
+            metrics.on_wasted_gpu_time(job, wasted * cluster.held_gpus(job), now=self.time)
         scheduler.on_job_preempted(job, now=self.time)

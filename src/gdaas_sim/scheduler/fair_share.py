@@ -57,7 +57,7 @@ class TenantFairScheduler(SchedulerBase):
         self._waiting: Dict[Tuple[str, Any], Deque[Tuple[int, Job]]] = {}
         self._seq: int = 0
         self._n_waiting: int = 0
-        self._running_gpu: Dict[str, int] = defaultdict(int)  # tenant_id -> GPUs in use
+        self._running_gpu: Dict[str, float] = defaultdict(float)  # tenant_id -> GPUs in use
         self._usage: Dict[str, float] = defaultdict(float)  # tenant_id -> decayed GPU-time
         self._last_update: float = 0.0
 
@@ -99,12 +99,12 @@ class TenantFairScheduler(SchedulerBase):
 
     def on_job_start(self, job: Job, now: float) -> None:
         self._advance(now)
-        self._running_gpu[job.tenant_id] += job.gpus_required
+        self._running_gpu[job.tenant_id] += self.held_gpus(job)
 
     def on_job_finish(self, job: Job, now: float) -> None:
         self._advance(now)
-        self._running_gpu[job.tenant_id] -= job.gpus_required
-        if self._running_gpu[job.tenant_id] <= 0:
+        self._running_gpu[job.tenant_id] -= self.held_gpus(job)
+        if self._running_gpu[job.tenant_id] <= 1e-9:  # allow for rounding of MIG shares
             del self._running_gpu[job.tenant_id]
 
     # ------------------------------------------------------------------

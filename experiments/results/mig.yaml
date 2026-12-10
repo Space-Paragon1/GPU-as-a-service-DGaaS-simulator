@@ -1,0 +1,24 @@
+# Splitting some GPUs into MIG instances for jobs that need part of a GPU.
+# Half the jobs need 0.1, 0.25 or 0.5 of a GPU, the rest 1 to 4 whole GPUs.
+# The load counts the share of a GPU each job needs, so on whole GPUs, where a
+# small job holds a whole one, the cluster is busier (about 0.92).
+# Reproduce with: python experiments/reproduce.py mig
+title: Splitting GPUs with MIG
+base:
+  n_jobs: 2000
+  seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  loads: [0.7]
+  schedulers: [fifo, sjf, backfill]
+  workload: {gpu_req_choices: [0.1, 0.25, 0.25, 0.5, 1, 1, 2, 4]}
+runs:
+  no MIG:
+    cluster: {nodes: [{type: A100, nodes: 4, gpus_per_node: 4}]}
+  1 node as 2g:
+    cluster: {nodes: [{type: A100, nodes: 3, gpus_per_node: 4},
+                      {type: A100, nodes: 1, gpus_per_node: 4, mig: 2g}]}
+  1 node as 1g:
+    cluster: {nodes: [{type: A100, nodes: 3, gpus_per_node: 4},
+                      {type: A100, nodes: 1, gpus_per_node: 4, mig: 1g}]}
+  2 nodes as 2g:
+    cluster: {nodes: [{type: A100, nodes: 2, gpus_per_node: 4},
+                      {type: A100, nodes: 2, gpus_per_node: 4, mig: 2g}]}

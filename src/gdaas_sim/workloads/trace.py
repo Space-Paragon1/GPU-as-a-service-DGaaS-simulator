@@ -9,7 +9,9 @@ Required fields:
   arrival_time   submit time, on any clock (each window is shifted to start at 0)
   duration       runtime on a reference GPU (speed 1.0)
   gpus_required  GPUs the job needs. Fractional values (shared GPUs) are rounded
-                 up, because the simulator allocates whole GPUs
+                 up to whole GPUs, unless ``fractional`` is set: then a job
+                 needing less than one GPU keeps its fraction
+                 (``Job.gpu_fraction``), to run on a MIG instance
 
 Optional fields:
   job_id, tenant_id, priority, max_wait,
@@ -61,8 +63,9 @@ class TraceTable:
     A trace's usable jobs sorted by arrival time, in the trace's own time units.
 
     ``data`` has one column per field present (canonical names), with
-    ``gpus_required`` already rounded up to whole GPUs. ``skipped`` counts the
-    rows left out, by reason; ``rows`` is the number of rows read.
+    ``gpus_required`` already rounded up to whole GPUs, and ``gpu_fraction``,
+    the request where it was below one GPU (NaN elsewhere). ``skipped`` counts
+    the rows left out, by reason; ``rows`` is the number of rows read.
     """
 
     path: str
@@ -135,7 +138,9 @@ def _load_cached(path: str, _mtime: int, _size: int, columns: Tuple[Tuple[str, s
     df = skip(df["duration"] <= 0, "duration <= 0")
     df = skip(df["gpus_required"] <= 0, "no GPUs")
     # Round first, so float noise like 2.0000000001 GPUs doesn't round up to 3
-    df = df.assign(gpus_required=np.ceil(df["gpus_required"].round(6)).astype(int))
+    gpus = df["gpus_required"].round(6)
+    df = df.assign(gpus_required=np.ceil(gpus).astype(int),
+                   gpu_fraction=gpus.where(gpus < 1))
     if max_gpus is not None:
         df = skip(df["gpus_required"] > max_gpus, f"more than {max_gpus} GPUs")
     df = df.sort_values("arrival_time", kind="stable").reset_index(drop=True)
@@ -185,6 +190,8 @@ class TraceWorkload:
     n_jobs:       jobs per window; None = the whole trace.
     arrival_rate: mean jobs per time unit to replay at; None = as recorded.
     max_gpus:     skip jobs needing more GPUs than this.
+    fractional:   keep requests below one GPU as fractions, for MIG, instead of
+                  rounding them up. Their demand then counts as the fraction.
     seed:         picks the window: window ``seed % n_windows``.
     """
 
@@ -194,6 +201,7 @@ class TraceWorkload:
     n_jobs: Optional[int] = None
     arrival_rate: Optional[float] = None
     max_gpus: Optional[int] = None
+    fractional: bool = False
     seed: int = 0
 
     def __post_init__(self) -> None:
@@ -245,7 +253,13 @@ class TraceWorkload:
     def mean_gpu_demand(self) -> float:
         """Mean GPU-time per job in the window: E[duration x gpus]."""
         w = self.window()
-        return float((w["duration"] * w["gpus_required"]).mean()) * self.time_scale
+        return float((w["duration"] * self._gpus(w)).mean()) * self.time_scale
+
+    def _gpus(self, data: pd.DataFrame) -> pd.Series:
+        """GPUs each job needs: a fraction below one if ``fractional``."""
+        if not self.fractional:
+            return data["gpus_required"]
+        return data["gpu_fraction"].fillna(data["gpus_required"])
 
     def offered_load(self, total_gpus: float) -> float:
         """GPU demand arriving per time unit / GPUs available, as in WorkloadConfig."""
@@ -257,11 +271,14 @@ class TraceWorkload:
             raise ValueError(f"load must be > 0, got {load}")
         return replace(self, arrival_rate=load * total_gpus / self.mean_gpu_demand)
 
-    def requirements(self) -> Set[Tuple[int, Tuple[str, ...]]]:
-        """Every (GPUs, accepted GPU types) pair in the whole trace; () means any type."""
+    def requirements(self) -> Set[Tuple[float, Tuple[str, ...]]]:
+        """
+        Every (GPUs, accepted GPU types) pair in the whole trace; () means any
+        type. GPUs below 1 are a fraction of one GPU.
+        """
         data = self.table.data
         types = data["gpu_types"] if "gpu_types" in data else [None] * len(data)
-        return {(int(g), t or ()) for g, t in zip(data["gpus_required"], types)}
+        return {(g if g < 1 else int(g), t or ()) for g, t in zip(self._gpus(data), types)}
 
     def describe(self) -> str:
         table = self.table
@@ -288,18 +305,20 @@ class TraceWorkload:
         def col(name: str) -> list:
             return w[name].tolist() if name in w else [None] * n
 
+        fractions = (w["gpu_fraction"].tolist() if self.fractional else [None] * n)
         jobs: List[Job] = []
-        for (job_id, arr, dur, gpus, tenant, prio, max_wait, slack, est, types,
+        for (job_id, arr, dur, gpus, fraction, tenant, prio, max_wait, slack, est, types,
              tier) in zip(w["job_id"].tolist(), arrivals.tolist(), durations.tolist(),
-                          w["gpus_required"].tolist(), col("tenant_id"), col("priority"),
-                          col("max_wait"), col("deadline"), col("estimated_duration"),
-                          col("gpu_types"), col("tier")):
+                          w["gpus_required"].tolist(), fractions, col("tenant_id"),
+                          col("priority"), col("max_wait"), col("deadline"),
+                          col("estimated_duration"), col("gpu_types"), col("tier")):
             max_wait, slack, est = _opt(max_wait), _opt(slack), _opt(est)
             job = Job(
                 job_id=job_id,
                 arrival_time=arr,
                 duration=dur,
                 gpus_required=int(gpus),
+                gpu_fraction=_opt(fraction),
                 tenant_id=tenant if isinstance(tenant, str) and tenant else "unknown",
                 priority=int(prio or 0),
                 max_wait=None if max_wait is None else max_wait * scale,

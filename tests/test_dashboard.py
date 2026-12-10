@@ -82,3 +82,16 @@ def test_dashboard_service_tiers_and_quota():
     assert not at.exception, at.exception
     assert not any("Assign tenants to service tiers" in i.value for i in at.info)
     assert len(at.dataframe) >= 2  # tier table + summary
+
+
+def test_dashboard_runs_mig_nodes_and_small_jobs():
+    at = _app()
+    next(c for c in at.checkbox if c.label == "Add jobs that need part of a GPU").check().run()
+    next(s for s in at.slider if s.label == "Nodes split into MIG instances").set_value(1).run()
+    assert any("= 24 instances on 8 GPUs." in c.value for c in at.caption)
+    at.button[0].click().run()
+    assert not at.exception, at.exception
+    labels = [m.label for m in at.metric]
+    assert labels.count("Avg Wait, part of a GPU") == 3
+    assert labels.count("Avg Wait, whole GPUs") == 3
+    assert any("1 node(s) as MIG 2g" in c.value for c in at.caption)

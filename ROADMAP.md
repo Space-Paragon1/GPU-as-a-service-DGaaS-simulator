@@ -17,9 +17,9 @@ failure modes. Those have to be fixed before new features are worth building on 
 Measured on 16 GPUs, 800 jobs, seed 1, unless noted.
 
 **Status (2026-12-09):** Phases 0 and 1 (merged in PR #1) fixed #1–#6, #11, #12 and #14. Phase 2
-(PR #2) fixed #7, #8, #9 and #10. Phase 3, the service layer, is done apart from the MIG stretch
-goal. Phase 4, workloads and experiments, is done and fixed #13 with per-run output directories.
-Phase 5 added the docs, the results write-up, the changelog and the deployed dashboard, and was released as v1.0.0. The test suite has 435 tests at 99% coverage. The definition of done below is met. The one metric that doesn't respond to the scheduler, `jain_gpu_time`, is kept only for comparison, and the methodology page says so. The unchecked items that remain are optional: MIG partitioning and publishing to PyPI. The warm-up cutoff and Conservative Backfill were added after v1.0.
+(PR #2) fixed #7, #8, #9 and #10. Phase 3, the service layer, is done, including the MIG stretch
+goal (added after v1.0). Phase 4, workloads and experiments, is done and fixed #13 with per-run output directories.
+Phase 5 added the docs, the results write-up, the changelog and the deployed dashboard, and was released as v1.0.0. The test suite has 435 tests at 99% coverage. The definition of done below is met. The one metric that doesn't respond to the scheduler, `jain_gpu_time`, is kept only for comparison, and the methodology page says so. Every item is now checked. The warm-up cutoff, Conservative Backfill and MIG partitioning were added after v1.0. The one step left outside the code is the first PyPI upload, which waits on the PyPI account (see Phase 5).
 
 | # | Problem | Evidence | Where |
 |---|---------|----------|-------|
@@ -104,7 +104,7 @@ These features make it a GPU-as-a-Service simulator rather than a generic batch 
 - [x] **L** Heterogeneous GPU types (e.g. A100/H100/L4 pools) with speed factors. Jobs list acceptable types (`WorkloadConfig.gpu_type_choices`). *Durations are on a speed-1.0 GPU, and offered load is measured against capacity in speed-1.0 GPUs*
 - [x] **M** Cost model: per-type price per GPU per time unit, per-tenant bill, cost per job, and a utilization-vs-cost tradeoff plot. *Plotted as cost per unit of work vs average wait across load points (`cost_tradeoff.png`). Prices in the defaults are illustrative relative figures*
 - [x] **M** Service tiers: per-tenant quotas and gold/silver/bronze SLA classes, plus a preemptible spot tier. *Tiers are assigned per tenant and set the jobs' priority, wait SLA, price multiplier and preemptibility. At load 0.9, Priority (preemptive) cuts gold's average wait from 5.1 under FIFO to 0.34. Quota-held jobs don't block other tenants (FIFO and Backfill pass over them, as SLURM does)*
-- [ ] **L** *Stretch:* fractional GPUs / MIG partitioning
+- [x] **L** *Stretch:* fractional GPUs / MIG partitioning. *Added after v1.0: static MIG profiles per node group, jobs needing part of a GPU, and GPU-time counted in physical GPUs. Results §7: one node of four split into 2g instances cuts small jobs' wait under EASY Backfill from 10.9 to 3.8; a 1g split, too small for most of them, makes EASY's average wait 10× longer.*
 
 ### Phase 4: Workloads & experiments (v0.6.0)
 

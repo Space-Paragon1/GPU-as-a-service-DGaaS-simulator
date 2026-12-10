@@ -95,7 +95,10 @@ def run_experiment(name: str, workers: Optional[int]) -> Optional[pd.DataFrame]:
     tier_metrics = sorted(c for c in df.columns
                           if c.startswith("tier_") and c.endswith(("_avg_wait", "_preemptions",
                                                                    "_sla_wait_violations")))
-    agg = aggregate(df, METRICS + tier_metrics, by=("run", "scheduler", "point"))
+    size_metrics = [c for c in df.columns if c.startswith(("partial_gpu_", "whole_gpu_"))
+                    and c.endswith(("_avg_wait", "_p95_wait"))]
+    agg = aggregate(df, METRICS + tier_metrics + size_metrics,
+                    by=("run", "scheduler", "point"))
     agg.insert(2, "scheduler_label", agg["scheduler"].map(SCHEDULER_LABELS))
     agg.round(4).to_csv(os.path.join(OUT_DIR, f"{name}.csv"), index=False)
     return agg
@@ -203,6 +206,54 @@ def _grouped_bars(agg: pd.DataFrame, groups: List[str], series: List[str], value
     _save(fig, name)
 
 
+def _dots(agg: pd.DataFrame, panels: List[str], rows: List[str], series: List[str],
+          series_labels: List[str], short_labels: List[str], xlabel: str, name: str,
+          title: str, subtitle: str) -> None:
+    """One panel per scheduler: a row per run, a dot per series with CI whiskers, on a log
+    axis (the values span orders of magnitude). Series differ in colour and marker, are
+    named in the legend, and are labelled directly on the row with the most room."""
+    markers = ["o", "s", "D", "^"]
+    cells = {(g, r, m): _cell(agg, m, scheduler=g, run=r)
+             for g in panels for r in rows for m in series}
+    height = HEADER_IN + 1.35 + 0.5 * len(rows)
+    fig, axes = plt.subplots(1, len(panels), figsize=(12, height), sharex=True, sharey=True)
+    offsets = [(i - (len(series) - 1) / 2) * 0.34 for i in range(len(series))]
+    for ax, g in zip(axes, panels):
+        for i, (m, label) in enumerate(zip(series, series_labels)):
+            means = [cells[(g, r, m)][0] for r in rows]
+            cis = [cells[(g, r, m)][1] for r in rows]
+            ys = [k + offsets[i] for k in range(len(rows))]
+            # A log axis can't reach 0, so a whisker below the mean stops just above it
+            ax.errorbar(means, ys, xerr=[[min(c, mu * 0.999) for mu, c in zip(means, cis)],
+                                         cis],
+                        fmt="none", ecolor=INK_2, elinewidth=1, capsize=2.5, zorder=2)
+            ax.scatter(means, ys, s=52, marker=markers[i], color=PALETTE[i],
+                       edgecolor="white", linewidth=1.2, label=label, zorder=3)
+        ax.set_xscale("log")
+        ax.set_title(SCHEDULER_LABELS[g], loc="left", fontsize=10.5, color=INK, pad=6)
+        _style(ax, None, xlabel, grid="x")
+        ax.tick_params(axis="y", length=0)
+    axes[0].set_yticks(range(len(rows)))
+    axes[0].set_yticklabels(rows, color=INK, fontsize=10)
+    axes[0].set_ylim(len(rows) - 0.5, -0.5)  # first run on top
+
+    # Direct labels to the right of the row whose rightmost whisker ends lowest
+    def right_end(g, r):
+        return max(sum(cells[(g, r, m)]) for m in series)
+    g, r = min(((g, r) for g in panels for r in rows), key=lambda gr: right_end(*gr))
+    ax = axes[panels.index(g)]
+    for i, label in enumerate(short_labels):
+        ax.text(right_end(g, r) * 1.6, rows.index(r) + offsets[i], label, va="center",
+                fontsize=9, color=INK)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", ncol=len(series), frameon=False,
+               fontsize=9.5, labelcolor=INK, handletextpad=0.3)
+    top = _title(fig, title, subtitle)
+    fig.tight_layout(rect=(0, 0.42 / height, 1, top))
+    fig.subplots_adjust(wspace=0.06)  # tight_layout leaves room for the hidden y labels
+    _save(fig, name)
+
+
 def _cell(agg: pd.DataFrame, metric: str, **where):
     sub = agg
     for k, v in where.items():
@@ -264,6 +315,16 @@ def fig_pai(agg: pd.DataFrame) -> None:
            "32 nodes x 8 GPUs, 5 windows of 20,000 jobs, 95% CI bands.", log=True)
 
 
+def fig_mig(agg: pd.DataFrame) -> None:
+    _dots(agg, ["fifo", "sjf", "backfill"], list(dict.fromkeys(agg["run"])),
+          ["partial_gpu_avg_wait", "whole_gpu_avg_wait"],
+          ["Jobs needing part of a GPU", "Jobs needing whole GPUs"],
+          ["Part of a GPU", "Whole GPUs"],
+          "Average wait (log scale)", "mig", "Splitting GPUs with MIG",
+          "16 A100 GPUs on 4 nodes, with 0 to 2 nodes split into MIG instances, at load 0.7. "
+          "Mean over 10 seeds with 95% CIs.")
+
+
 FIGURES: Dict[str, Callable[[pd.DataFrame], None]] = {
     "baseline": fig_baseline,
     "fragmentation": fig_fragmentation,
@@ -271,6 +332,7 @@ FIGURES: Dict[str, Callable[[pd.DataFrame], None]] = {
     "arrivals": fig_arrivals,
     "estimates": fig_estimates,
     "pai": fig_pai,
+    "mig": fig_mig,
 }
 
 

@@ -26,16 +26,24 @@ class SchedulerBase(ABC):
             return self.cluster.can_place(job)
         return job.gpus_required <= available_gpus
 
-    def placement_class(self, job: Job) -> Tuple[int, Optional[Tuple[str, ...]], Optional[str]]:
+    def placement_class(
+        self, job: Job
+    ) -> Tuple[int, Optional[Tuple[str, ...]], Optional[str], Optional[float]]:
         """
         Jobs of the same class either all fit right now or all don't: GPUs
-        needed, accepted GPU types, and the tenant if it has a quota.
-        Schedulers group their queue by it so they check one job per class
-        instead of every queued job.
+        needed, accepted GPU types, the tenant if it has a quota, and the
+        smallest MIG instance the job can use. Schedulers group their queue
+        by it so they check one job per class instead of every queued job.
         """
-        quotas = self.cluster.quotas if self.cluster is not None else {}
+        if self.cluster is None:
+            return (job.gpus_required, job.allowed_gpu_types, None, None)
         return (job.gpus_required, job.allowed_gpu_types,
-                job.tenant_id if job.tenant_id in quotas else None)
+                job.tenant_id if job.tenant_id in self.cluster.quotas else None,
+                self.cluster.device_class(job))
+
+    def held_gpus(self, job: Job) -> float:
+        """Physical GPUs ``job`` holds: part of one on a MIG instance."""
+        return job.gpus_required if self.cluster is None else self.cluster.held_gpus(job)
 
     def within_quota(self, job: Job) -> bool:
         """Whether the job's tenant has quota left for it (always, without a cluster)."""

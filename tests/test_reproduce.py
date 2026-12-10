@@ -42,7 +42,7 @@ def test_results_page_shows_every_figure():
         assert f"experiments/results/{name}.yaml" in page, name
 
 
-@pytest.mark.parametrize("name", ["tiers", "fragmentation", "baseline"])
+@pytest.mark.parametrize("name", ["tiers", "fragmentation", "baseline", "mig"])
 def test_pipeline_writes_table_and_figure(name, tmp_path, monkeypatch):
     # The real config, shrunk so it runs in a second, writing to a temp dir
     spec = reproduce.load_experiment(name)
@@ -57,6 +57,8 @@ def test_pipeline_writes_table_and_figure(name, tmp_path, monkeypatch):
     table = pd.read_csv(tmp_path / "out" / f"{name}.csv")
     assert set(table["seeds"]) == {2}
     assert {"run", "scheduler", "avg_wait", "avg_wait_ci95"} <= set(table.columns)
+    if name == "mig":
+        assert {"partial_gpu_avg_wait", "whole_gpu_avg_wait_ci95"} <= set(table.columns)
     assert os.path.getsize(tmp_path / "out" / f"{name}.png") > 10_000
 
 

@@ -75,10 +75,11 @@ class MetricsCollector:
     # time units; the default workload has a mean job duration of 10.
     slowdown_tau: float = 1.0
 
-    # time accounting for utilization
+    # time accounting for utilization. GPU counts here and below are physical
+    # GPUs: a job on a MIG instance holds part of one (see held_gpus).
     last_time: float = 0.0
     busy_gpu_time: float = 0.0   # integral of (busy GPUs) over time
-    _current_busy_gpus: int = 0  # self-tracked; updated on start/finish
+    _current_busy_gpus: float = 0.0  # self-tracked; updated on start/finish
 
     # job-level stats (finished jobs only)
     wait_times: List[float] = field(default_factory=list)
@@ -103,14 +104,15 @@ class MetricsCollector:
     total_gpus: Optional[int] = None  # set by on_run_start()
     share_gap_gpu_time: float = 0.0   # integral of (GPUs owed but not received)
     contended_time: float = 0.0       # time with at least one job queued
-    _tenant_running: Dict[str, int] = field(default_factory=dict)
-    _tenant_waiting: Dict[str, int] = field(default_factory=dict)
+    _tenant_running: Dict[str, float] = field(default_factory=dict)
+    _tenant_waiting: Dict[str, float] = field(default_factory=dict)
     _segment_start: Dict[str, float] = field(default_factory=dict)  # job_id -> run start
 
     # Cost. A job is billed for the GPU-time it holds (restart overhead and
     # progress lost to preemption included) at its GPU type's price per GPU per
     # time unit. capacity_cost is what the whole fleet costs over the run,
-    # busy or idle; work_done is the reference GPU-time of finished jobs.
+    # busy or idle; work_done is the reference GPU-time finished jobs needed
+    # (a job needing part of a GPU counts only that part).
     billed_cost: float = 0.0
     capacity_cost: float = 0.0
     work_done: float = 0.0
@@ -118,12 +120,16 @@ class MetricsCollector:
     finished_job_costs: List[float] = field(default_factory=list)
     tenant_cost: Dict[str, float] = field(default_factory=dict)
     _prices: Dict[str, float] = field(default_factory=dict)  # gpu type -> price
+    _sizes: Dict[str, float] = field(default_factory=dict)  # node id -> share of a GPU per device
 
     # Per service tier (jobs with Job.tier set)
     tier_wait_times: Dict[str, List[float]] = field(default_factory=dict)
     tier_sla_wait_violations: Dict[str, int] = field(default_factory=dict)
     tier_preemptions: Dict[str, int] = field(default_factory=dict)
     tier_cost: Dict[str, float] = field(default_factory=dict)
+
+    # Waits of jobs needing part of a GPU ("partial") and whole GPUs ("whole")
+    size_wait_times: Dict[str, List[float]] = field(default_factory=dict)
 
     # Per-tenant GPU quotas from the cluster; a tenant is never owed more
     tenant_quotas: Dict[str, int] = field(default_factory=dict)
@@ -133,6 +139,7 @@ class MetricsCollector:
         self.total_gpus = cluster.total_gpus
         gpu_types = getattr(cluster, "gpu_types", {})
         self._prices = {name: t.price for name, t in gpu_types.items()}
+        self._sizes = {n.node_id: n.size for n in getattr(cluster, "nodes", ())}
         self.tenant_quotas = dict(getattr(cluster, "quotas", None) or {})
 
     def _record_interval(self, now: float) -> None:
@@ -141,7 +148,8 @@ class MetricsCollector:
             raise ValueError("Time went backwards")
         dt = max(0.0, now - max(self.last_time, self.warmup))  # the part after warm-up
         self.busy_gpu_time += self._current_busy_gpus * dt
-        if dt > 0 and self.total_gpus and any(self._tenant_waiting.values()):
+        # (a tolerance, as fractional GPUs leave rounding residue in the sums)
+        if dt > 0 and self.total_gpus and any(v > 1e-9 for v in self._tenant_waiting.values()):
             self.contended_time += dt
             self.share_gap_gpu_time += self._share_gap() * dt
         self.last_time = now
@@ -169,6 +177,16 @@ class MetricsCollector:
             return None
         return self.share_gap_gpu_time / (self.total_gpus * self.contended_time)
 
+    def held_gpus(self, job) -> float:
+        """Physical GPUs ``job`` holds on its node: part of one on a MIG instance."""
+        return job.gpus_required * self._sizes.get(job.node_id, 1.0)
+
+    @staticmethod
+    def needed_gpus(job) -> float:
+        """GPUs ``job`` needs: its fraction of one, if it needs less than a GPU."""
+        fraction = getattr(job, "gpu_fraction", None)
+        return job.gpus_required if fraction is None else fraction
+
     # Keep _update_util as a compatibility alias (used by snapshot_utilization)
     def _update_util(self, now: float, cluster) -> None:
         self._record_interval(now)
@@ -179,23 +197,24 @@ class MetricsCollector:
             self.warmup_arrivals += 1
         self._record_interval(now)
         t = job.tenant_id
-        self._tenant_waiting[t] = self._tenant_waiting.get(t, 0) + job.gpus_required
+        self._tenant_waiting[t] = self._tenant_waiting.get(t, 0) + self.needed_gpus(job)
 
     def on_job_start(self, job, now: float) -> None:
         self.starts += 1
         # Record the interval with the PREVIOUS busy count, then add this job
         self._record_interval(now)
-        self._current_busy_gpus += job.gpus_required
+        held = self.held_gpus(job)
+        self._current_busy_gpus += held
         t = job.tenant_id
-        self._tenant_waiting[t] = self._tenant_waiting.get(t, 0) - job.gpus_required
-        self._tenant_running[t] = self._tenant_running.get(t, 0) + job.gpus_required
+        self._tenant_waiting[t] = self._tenant_waiting.get(t, 0) - self.needed_gpus(job)
+        self._tenant_running[t] = self._tenant_running.get(t, 0) + held
         self._segment_start[job.job_id] = now
 
     def _close_segment(self, job, now: float) -> None:
         """Add the GPU-time and cost of the run segment ending now to the job's tenant."""
         start = self._segment_start.pop(job.job_id, job.start_time)
         if start is not None:
-            gpu_time = (now - start) * job.gpus_required
+            gpu_time = (now - start) * self.held_gpus(job)
             tenant = job.tenant_id
             self.tenant_gpu_time[tenant] = self.tenant_gpu_time.get(tenant, 0.0) + gpu_time
             cost = gpu_time * self.price_of(job)
@@ -224,10 +243,11 @@ class MetricsCollector:
             if getattr(job, "tier", None) is not None:
                 self.tier_preemptions[job.tier] = self.tier_preemptions.get(job.tier, 0) + 1
         self._record_interval(now)
-        self._current_busy_gpus -= job.gpus_required
+        held = self.held_gpus(job)
+        self._current_busy_gpus -= held
         t = job.tenant_id
-        self._tenant_running[t] = self._tenant_running.get(t, 0) - job.gpus_required
-        self._tenant_waiting[t] = self._tenant_waiting.get(t, 0) + job.gpus_required
+        self._tenant_running[t] = self._tenant_running.get(t, 0) - held
+        self._tenant_waiting[t] = self._tenant_waiting.get(t, 0) + self.needed_gpus(job)
         self._close_segment(job, now)
 
     def on_wasted_gpu_time(self, job, gpu_time: float, now: Optional[float] = None) -> None:
@@ -239,11 +259,12 @@ class MetricsCollector:
         self.finishes += 1
         # Record the interval while this job is still counted as busy, then remove it
         self._record_interval(now)
-        self._current_busy_gpus -= job.gpus_required
+        held = self.held_gpus(job)
+        self._current_busy_gpus -= held
 
         tenant = job.tenant_id
-        self._tenant_running[tenant] = self._tenant_running.get(tenant, 0) - job.gpus_required
-        self.work_done += job.duration * job.gpus_required
+        self._tenant_running[tenant] = self._tenant_running.get(tenant, 0) - held
+        self.work_done += job.duration * self.needed_gpus(job)
         self._close_segment(job, now)
         if not self.measured(job):
             return
@@ -255,6 +276,8 @@ class MetricsCollector:
             violated = job.max_wait is not None and wait > job.max_wait
             if violated:
                 self.sla_wait_violations += 1
+            size = "whole" if getattr(job, "gpu_fraction", None) is None else "partial"
+            self.size_wait_times.setdefault(size, []).append(wait)
             tier = getattr(job, "tier", None)
             if tier is not None:
                 self.tier_wait_times.setdefault(tier, []).append(wait)
@@ -292,8 +315,8 @@ class MetricsCollector:
             if job.job_id in self._segment_start:
                 self._close_segment(job, now)
         nodes = getattr(cluster, "nodes", None)
-        if nodes is not None:
-            rate = sum(n.gpus * cluster.gpu_types[n.gpu_type].price for n in nodes)
+        if nodes is not None:  # every physical GPU, however it is split
+            rate = sum(n.physical_gpus * cluster.gpu_types[n.gpu_type].price for n in nodes)
         else:
             rate = float(cluster.total_gpus)
         self.capacity_cost = rate * now

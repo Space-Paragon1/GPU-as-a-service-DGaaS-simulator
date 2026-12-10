@@ -1,12 +1,12 @@
 # Results
 
-What the simulator shows about scheduling a shared GPU cluster, from six experiments. Every figure and number on this page comes from one command:
+What the simulator shows about scheduling a shared GPU cluster, from seven experiments. Every figure and number on this page comes from one command:
 
 ```bash
 python experiments/reproduce.py
 ```
 
-It runs the configs in [`experiments/results/`](../experiments/results/) and writes the figures and the summary tables (`docs/results/<experiment>.csv`, mean and 95% CI half-width for every metric) next to this page. Runs are deterministic, so rerunning gives the same numbers. The PAI experiment also needs the Alibaba trace; see [`experiments/config_pai.yaml`](../experiments/config_pai.yaml). The whole reproduction takes about 80 s on an 8-core laptop.
+It runs the configs in [`experiments/results/`](../experiments/results/) and writes the figures and the summary tables (`docs/results/<experiment>.csv`, mean and 95% CI half-width for every metric) next to this page. Runs are deterministic, so rerunning gives the same numbers. The PAI experiment also needs the Alibaba trace; see [`experiments/config_pai.yaml`](../experiments/config_pai.yaml). The whole reproduction takes about 90 s on an 8-core laptop.
 
 Each number below is a mean over seeds ± its 95% confidence interval. Waits are in simulator time units (a mean job lasts 10) except for the PAI trace, which is in minutes. Definitions of every metric are in the [methodology](methodology.md).
 
@@ -112,10 +112,33 @@ On the synthetic workload SJF waits about 5× less than FIFO at ρ = 0.95; on th
 
 Utilization here is 0.57–0.71, below the offered load. Each window ends with its multi-day jobs draining, so compare schedulers within this experiment rather than reading those values as steady-state.
 
+## 7. MIG helps small jobs only when the split fits them
+
+Half the jobs need part of a GPU (0.1, 0.25 or 0.5 of one), the rest 1 to 4 whole GPUs, on 16 A100 GPUs as 4 nodes of 4. One or two nodes have their GPUs split into MIG instances: 2g gives 3 instances per GPU, each 2/7 of it, and 1g gives 7, each 1/7. A job runs on an instance only if it needs no more than the instance holds. Otherwise it takes a whole GPU, as jobs needing whole GPUs always do. The load, ρ = 0.7, counts the share of a GPU each job needs. On whole GPUs alone, where every small job holds a whole GPU, the cluster is 92% busy ([`mig.yaml`](../experiments/results/mig.yaml)). Waits are on a log scale:
+
+![Average wait of jobs needing part of a GPU and jobs needing whole GPUs, by MIG layout, under FIFO, SJF and EASY Backfill](results/mig.png)
+
+| Layout | FIFO | SJF, part of a GPU | SJF, whole GPUs | EASY, part of a GPU | EASY, whole GPUs |
+|--------|------:|------:|------:|------:|------:|
+| No MIG | 125 ± 35 | 0.60 ± 0.07 | 24 ± 8 | 10.9 ± 5.1 | 15 ± 6 |
+| 1 node as 2g | 133 ± 44 | **0.20 ± 0.02** | 21 ± 7 | **3.8 ± 1.8** | 21 ± 9 |
+| 1 node as 1g | 377 ± 51 | 0.74 ± 0.14 | 110 ± 20 | 111 ± 29 | 156 ± 38 |
+| 2 nodes as 2g | 721 ± 70 | 0.43 ± 0.07 | 197 ± 24 | 92 ± 16 | 393 ± 58 |
+
+(FIFO serves jobs in arrival order, so both kinds of job wait the same.)
+
+- **The right split helps the small jobs and leaves the rest alone.** With one node of four split into 2g instances, EASY Backfill's small jobs wait 3.8 instead of 10.9, and SJF's 0.20 instead of 0.60. Jobs needing whole GPUs now share 12 whole GPUs instead of 16, yet wait about as long: 21 against 15 under EASY and 21 against 24 under SJF, differences inside the CIs.
+- **The wrong split hurts everyone.** A 1g instance holds 1/7 of a GPU, too little for the 0.25 and 0.5 jobs, so most small jobs still need whole GPUs, now with 4 fewer of them: EASY Backfill's average wait rises from 13 to 134. Splitting two nodes leaves 8 whole GPUs for the jobs that need them, and under EASY Backfill they wait 393.
+- **FIFO can't use the instances.** A job needing whole GPUs at the head of the queue holds up the small jobs behind it while instances sit idle, so FIFO gains nothing from the split (125 → 133, inside the CIs). The gain needs a scheduler that looks past the head of the queue.
+- **Utilization misleads here too.** It counts the GPUs jobs hold, so under EASY Backfill it falls from 0.92 to 0.75 when small jobs move from whole GPUs to instances, while the average wait doesn't rise (13.1 → 12.4). Cost per unit of work counts only the share of a GPU each job needs, and stays at 1.45.
+
+The model treats an instance as a share of the GPU's compute: a job that needs no more than that runs at full speed, and GPU memory isn't modelled. The split stays fixed for the run. Real MIG can be repartitioned, but only on an idle GPU.
+
 ## What this means for running a GPU service
 
-- **Default to EASY Backfill** when you can't predict the workload. It's never the fastest on average: its average wait is 1–3.5× the best scheduler's in each experiment here. But it holds up when the cluster is split into nodes or estimates are wrong, and it had the lowest worst-case wait everywhere it ran, except on PAI below ρ = 0.95, where FIFO's was lower.
+- **Default to EASY Backfill** when you can't predict the workload. It's never the fastest on average: its average wait is 1–3.5× the best scheduler's in each experiment here. But it holds up when the cluster is split into nodes or estimates are wrong, and it had the lowest worst-case wait everywhere it ran, except on PAI below ρ = 0.95, where FIFO's was lower, and in four comparisons where Conservative Backfill's was lower by under 6%, inside the CIs.
 - **SJF-style ordering is fastest on average, and the gap widens with skewed real workloads.** Use it only with a starvation bound; its worst case grows with the skew.
 - **Sell a preemptible tier** if on-demand tenants need tight wait SLAs. At 90% load, preemptive priority cut gold's SLA misses 10× from FIFO's, and 3× below what priority ordering achieves without preemption.
+- **Size MIG splits to the small jobs you have,** and pair them with a scheduler that looks past the head of the queue. Instances too small for the jobs, or too many of them, take whole GPUs from the jobs that need them.
 - **Plan capacity for bursts, not averages.** At the same average load, bursty arrivals cost FIFO 11× in wait.
 - **Look beyond utilization, and report intervals.** Utilization hid nearly every difference above, and near saturation one seed's average wait can be off by 2× from the mean over many.

@@ -33,6 +33,10 @@ class WorkloadConfig:
 
     duration_mean: float = 10.0  # mean of the lognormal job duration
     duration_sigma: float = 0.8  # sigma of the underlying normal (controls spread)
+    # GPUs per job, sampled uniformly. A value below 1 is a job that needs that
+    # share of one GPU (Job.gpu_fraction), e.g. (0.25, 0.5, 1, 2) for a mix of
+    # inference jobs and training jobs. It runs on a MIG instance or takes a
+    # whole GPU.
     gpu_req_choices: tuple = (1, 1, 1, 2, 2, 4)
 
     n_tenants: int = 3
@@ -108,6 +112,15 @@ class WorkloadConfig:
                 raise ValueError(
                     f"Unknown service tier(s) {bad_tiers}. Valid tiers: {list(SERVICE_TIERS)}"
                 )
+        if not self.gpu_req_choices:
+            raise ValueError("gpu_req_choices must not be empty")
+        bad = [g for g in self.gpu_req_choices
+               if not (0 < g < 1 or (g >= 1 and float(g).is_integer()))]
+        if bad:
+            raise ValueError(
+                f"gpu_req_choices must be whole numbers of GPUs >= 1 or fractions of one "
+                f"GPU in (0, 1), got {bad}"
+            )
         if self.estimate_factor < 1.0:
             raise ValueError(
                 f"estimate_factor must be >= 1.0 (estimates never undershoot), "
@@ -116,7 +129,11 @@ class WorkloadConfig:
 
     @property
     def mean_gpus(self) -> float:
-        """Expected GPUs per job (gpu_req_choices is sampled uniformly)."""
+        """
+        Expected GPUs per job (gpu_req_choices is sampled uniformly). A job
+        needing part of a GPU counts as that part, so on whole GPUs, which
+        such a job takes all of, the cluster is busier than the offered load.
+        """
         return sum(self.gpu_req_choices) / len(self.gpu_req_choices)
 
     @property
@@ -149,9 +166,12 @@ class WorkloadConfig:
         """Mean jobs per time unit (the same interface as TraceWorkload)."""
         return self.arrival_rate
 
-    def requirements(self) -> Set[Tuple[int, Tuple[str, ...]]]:
-        """Every (GPUs, accepted GPU types) pair a job can have; () means any type."""
-        return {(int(g), types) for g in self.gpu_req_choices
+    def requirements(self) -> Set[Tuple[float, Tuple[str, ...]]]:
+        """
+        Every (GPUs, accepted GPU types) pair a job can have; () means any type.
+        GPUs below 1 are a fraction of one GPU.
+        """
+        return {(g if g < 1 else int(g), types) for g in self.gpu_req_choices
                 for types in (self.gpu_type_choices or ((),))}
 
     def describe(self) -> str:
@@ -211,12 +231,14 @@ def generate_synthetic(cfg: WorkloadConfig) -> List[Job]:
         allowed = None
         if type_picks is not None:
             allowed = cfg.gpu_type_choices[int(type_picks[i])] or None
+        gpus = float(gpu_reqs[i])
 
         job = Job(
             job_id=f"job_{i:05d}",
             arrival_time=arr,
             duration=dur,
-            gpus_required=int(gpu_reqs[i]),
+            gpus_required=1 if gpus < 1 else int(gpus),
+            gpu_fraction=gpus if gpus < 1 else None,
             tenant_id=str(tenants[i]),
             max_wait=max_wait,
             deadline=deadline,

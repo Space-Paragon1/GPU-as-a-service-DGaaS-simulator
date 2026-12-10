@@ -7,6 +7,14 @@ All notable changes to this project. The format follows [Keep a Changelog](https
 ### Added
 - A warm-up cutoff, `warmup_jobs` (in a config, as `--warmup_jobs` or in `run_one`). It leaves each run's first N arrivals out of the job statistics and measures utilization and the fair-share gap from the next arrival on, so results describe the steady state rather than the empty cluster at the start. Each run's summary has new `warmup_jobs` and `warmup_time` columns. With the default of 0, results are unchanged.
 - Conservative Backfill, as the `conservative` scheduler (`ConservativeBackfillScheduler`). Every waiting job holds a reservation, so unlike EASY Backfill no job is delayed by one that arrived after it, except for tenants with a quota. The `depth` option limits reservations to the first N waiting jobs, as SLURM's `bf_max_job_test` does; `depth: 1` gives the same schedules as EASY Backfill. It is in the default sweep (now 200 runs), the dashboard and the runtime-estimates results.
+- MIG: a node group's GPUs can be split into MIG instances of one profile (`mig: 1g` to `7g` in the cluster config). Jobs can need part of a GPU (`Job.gpu_fraction`, or values below 1 in `gpu_req_choices`); they run on an instance at least that large, smallest first, or take a whole GPU. Jobs needing whole GPUs never use instances. Every scheduler supports it.
+- Trace replay keeps fractional GPU requests with `fractional: true` instead of rounding them up.
+- With jobs needing part of a GPU, summaries add `partial_gpu_*` and `whole_gpu_*` job counts and waits.
+- A seventh results experiment, on splitting GPUs with MIG, and MIG controls in the dashboard.
+
+### Changed
+- GPU-time is counted in physical GPUs: a job on a MIG instance holds the instance's share of a GPU in utilization, cost, fair share and wasted GPU-time, and work done counts the share of a GPU a job needs. Without MIG or jobs needing part of a GPU, every result is unchanged.
+- `GPUCluster.total_gpus`, `effective_gpus` and `gpus_by_type()` count physical GPUs; `Node.gpus` and `available_gpus` count devices, where a MIG instance is one.
 
 ## [1.0.1] - 2026-12-10
 

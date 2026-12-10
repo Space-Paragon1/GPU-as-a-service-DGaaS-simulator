@@ -166,14 +166,18 @@ class ExperimentConfig:
                     f"{what} names {unknown_types}, which the cluster doesn't "
                     f"have. Its GPU types: {sorted(cluster.gpus_by_type())}"
                 )
-            probe = Job("probe", 0.0, 1.0, gpus_required=g, allowed_gpu_types=types or None,
-                        tenant_id="")
+            fraction = g if g < 1 else None
+            probe = Job("probe", 0.0, 1.0, gpus_required=1 if fraction else int(g),
+                        gpu_fraction=fraction, allowed_gpu_types=types or None, tenant_id="")
             if not cluster.could_ever_place(probe):
                 on = f" of type {'/'.join(types)}" if types else ""
+                if fraction is not None:
+                    raise ValueError(f"{source} {g:g}, but no node has a GPU{on} or MIG "
+                                     f"instance that large")
                 hint = " (set trace.max_gpus to skip them)" if self.trace is not None else ""
                 raise ValueError(f"{source} {g}, but no node has {g} GPUs{on}{hint}")
 
-        largest = max(g for g, _ in requirements)
+        largest = max(max(1, g) for g, _ in requirements)
         too_small = {t: q for t, q in cluster.quotas.items() if q < largest}
         if too_small:
             raise ValueError(

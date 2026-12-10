@@ -161,7 +161,24 @@ def summarize(metrics: MetricsCollector, total_gpus: int, sim_end: float) -> Dic
         "cost_per_work":           metrics.cost_per_work(),
         "avg_job_cost":            _mean(metrics.finished_job_costs),
         **tier_summary(metrics),
+        **size_summary(metrics),
     }
+
+
+def size_summary(metrics: MetricsCollector) -> Dict[str, Any]:
+    """
+    Waits of jobs needing part of a GPU (``partial_gpu_*``) and whole GPUs
+    (``whole_gpu_*``); empty unless some measured job needed part of a GPU.
+    """
+    if "partial" not in metrics.size_wait_times:
+        return {}
+    out: Dict[str, Any] = {}
+    for size in ("partial", "whole"):
+        waits = metrics.size_wait_times.get(size, [])
+        out[f"{size}_gpu_jobs"] = len(waits)
+        out[f"{size}_gpu_avg_wait"] = _mean(waits)
+        out[f"{size}_gpu_p95_wait"] = percentile(waits, 95)
+    return out
 
 
 def tier_summary(metrics: MetricsCollector) -> Dict[str, Any]:

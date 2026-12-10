@@ -25,7 +25,7 @@ st.set_page_config(
 
 import plotly.express as px
 
-from gdaas_sim.cluster.cluster import GPU_TYPES, build_cluster
+from gdaas_sim.cluster.cluster import GPU_TYPES, MIG_PROFILES, MIG_SLICES, build_cluster
 from gdaas_sim.runner import SCHEDULER_LABELS, SCHEDULERS, run_one
 from gdaas_sim.service import SERVICE_TIERS
 from gdaas_sim.workloads.synthetic import WorkloadConfig
@@ -71,20 +71,33 @@ PLACEMENT_LABELS = {
 }
 
 
+# Jobs needing part of a GPU, added to the default mix when small jobs are on
+SMALL_JOBS = (0.1, 0.25, 0.25, 0.5)
+
+
+def mig_label(profile: str) -> str:
+    per_gpu, slices = MIG_PROFILES[profile]
+    return f"{profile}: {per_gpu} per GPU, each {slices}/{MIG_SLICES} of a GPU"
+
+
 def cluster_spec(
     nodes: int, gpus_per_node: int, placement: str, gpu_type: str, quota: int = 0,
-    n_tenants: int = 0,
+    n_tenants: int = 0, mig_nodes: int = 0, mig_profile: str = "2g",
 ) -> dict:
-    spec = {"nodes": [{"type": gpu_type, "nodes": nodes, "gpus_per_node": gpus_per_node}],
-            "placement": placement}
+    groups = [{"type": gpu_type, "nodes": nodes - mig_nodes, "gpus_per_node": gpus_per_node}]
+    if mig_nodes:
+        groups.append({"type": gpu_type, "nodes": mig_nodes, "gpus_per_node": gpus_per_node,
+                       "mig": mig_profile})
+    spec = {"nodes": groups, "placement": placement}
     if quota:
         spec["quotas"] = {f"tenant_{i}": quota for i in range(n_tenants)}
     return spec
 
 
-def gpu_choices(gpus_per_node: int) -> tuple:
-    """The default job-size mix, without sizes wider than a node."""
-    return tuple(g for g in WorkloadConfig().gpu_req_choices if g <= gpus_per_node)
+def gpu_choices(gpus_per_node: int, small_jobs: bool = False) -> tuple:
+    """The default job-size mix, without sizes wider than a node, plus small jobs if asked."""
+    whole = tuple(g for g in WorkloadConfig().gpu_req_choices if g <= gpus_per_node)
+    return (SMALL_JOBS + whole) if small_jobs else whole
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -104,11 +117,15 @@ def run_simulation(
     tiers: tuple = (),
     quota: int = 0,
     arrival_pattern: str = "poisson",
+    small_jobs: bool = False,
+    mig_nodes: int = 0,
+    mig_profile: str = "2g",
 ) -> dict:
-    spec = cluster_spec(nodes, gpus_per_node, placement, gpu_type, quota, n_tenants)
+    spec = cluster_spec(nodes, gpus_per_node, placement, gpu_type, quota, n_tenants,
+                        mig_nodes, mig_profile)
     tenant_tiers = {f"tenant_{i}": t for i, t in enumerate(tiers) if t != NO_TIER} or None
     workload = WorkloadConfig(n_jobs=n_jobs, n_tenants=n_tenants, seed=seed,
-                              gpu_req_choices=gpu_choices(gpus_per_node),
+                              gpu_req_choices=gpu_choices(gpus_per_node, small_jobs),
                               tenant_tiers=tenant_tiers, arrival_pattern=arrival_pattern)
     capacity = build_cluster(spec=spec).effective_gpus
     result = run_one(scheduler, workload=workload.with_load(load, capacity), cluster=spec)
@@ -123,7 +140,7 @@ def run_simulation(
             "finish":    j.finish_time,
             "wait":      round(j.start_time - j.arrival_time, 3),
             "duration":  round(j.duration, 3),
-            "gpus":      j.gpus_required,
+            "gpus":      j.gpu_fraction if j.gpu_fraction is not None else j.gpus_required,
             "priority":  j.priority,
             "node":      j.node_id,
             "preemptions": j.preemptions,
@@ -194,6 +211,29 @@ with st.sidebar:
              "price is the cost per GPU per time unit. Figures are illustrative.",
     )
     st.caption(f"= {total_gpus} GPUs. Each job runs on a single node.")
+    with st.expander("MIG: jobs smaller than a GPU"):
+        st.caption(
+            "Split some nodes' GPUs into MIG instances. A job needing part of a GPU runs "
+            "on an instance at least that large, or takes a whole GPU; jobs needing "
+            "whole GPUs never use instances."
+        )
+        small_jobs = st.checkbox(
+            "Add jobs that need part of a GPU",
+            help=f"Adds jobs needing {', '.join(f'{g:g}' for g in SMALL_JOBS)} of a GPU "
+                 "to the mix, so about 40% of jobs are small.",
+        )
+        mig_nodes = 0
+        if nodes > 1:
+            mig_nodes = st.slider("Nodes split into MIG instances", 0, nodes - 1, 0,
+                                  help="At least one node keeps whole GPUs.")
+        else:
+            st.caption("Add a second node to split one into MIG instances.")
+        mig_profile = st.selectbox("MIG profile", list(MIG_PROFILES), index=1,
+                                   format_func=mig_label)
+        if mig_nodes:
+            per_gpu = MIG_PROFILES[mig_profile][0]
+            st.caption(f"= {mig_nodes * gpus_per_node * per_gpu} instances on "
+                       f"{mig_nodes * gpus_per_node} GPUs.")
 
     st.subheader("Workload")
     n_jobs = st.slider("Number of Jobs", 50, 1000, 300, step=50)
@@ -203,7 +243,7 @@ with st.sidebar:
              "Schedulers only differ once the cluster is busy (roughly ρ ≥ 0.7). "
              "Above 1.0 the queue grows without bound.",
     )
-    rate = WorkloadConfig(gpu_req_choices=gpu_choices(gpus_per_node)).with_load(
+    rate = WorkloadConfig(gpu_req_choices=gpu_choices(gpus_per_node, small_jobs)).with_load(
         load, total_gpus * GPU_TYPES[gpu_type].speed
     ).arrival_rate
     st.caption(f"= {rate:.3f} jobs per time unit")
@@ -256,7 +296,8 @@ with st.sidebar:
             schedulers=list(selected), nodes=nodes, gpus_per_node=gpus_per_node,
             placement=placement, gpu_type=gpu_type, n_jobs=n_jobs, load=load,
             n_tenants=n_tenants, tiers=tiers, quota=quota, arrival_pattern=arrival_pattern,
-            seed=int(seed),
+            seed=int(seed), small_jobs=small_jobs, mig_nodes=mig_nodes,
+            mig_profile=mig_profile,
         )
 
     st.caption(
@@ -299,6 +340,8 @@ for i, key in enumerate(params["schedulers"]):
         key, params["nodes"], params["gpus_per_node"], params["placement"],
         params["gpu_type"], params["n_jobs"], params["load"], params["n_tenants"], params["seed"],
         params["tiers"], params["quota"], params["arrival_pattern"],
+        params.get("small_jobs", False), params.get("mig_nodes", 0),
+        params.get("mig_profile", "2g"),
     ))
 prog.empty()
 
@@ -308,6 +351,9 @@ st.caption(
     f"{params['placement'].replace('_', ' ')} · {params['n_jobs']} jobs · "
     f"load ρ = {params['load']:.2f} ({params['arrival_pattern']} arrivals) · "
     f"{params['n_tenants']} tenants · seed {params['seed']}"
+    + (f" · {params['mig_nodes']} node(s) as MIG {params['mig_profile']}"
+       if params.get("mig_nodes") else "")
+    + (" · with jobs needing part of a GPU" if params.get("small_jobs") else "")
 )
 
 color_map = {r["label"]: COLORS.get(r["label"], "#888888") for r in results}
@@ -364,6 +410,10 @@ with tab_results:
             st.metric("P95 Wait",        f"{s['p95_wait']:.2f}")
             st.metric("Avg Slowdown",    f"{s['avg_slowdown']:.2f}")
             st.metric("Max Wait",        f"{s['max_wait']:.1f}")
+            if "partial_gpu_avg_wait" in s:
+                for key, name in (("partial", "part of a GPU"), ("whole", "whole GPUs")):
+                    value = s[f"{key}_gpu_avg_wait"]
+                    st.metric(f"Avg Wait, {name}", "–" if value is None else f"{value:.2f}")
 
     if params["load"] < 0.7:
         st.info(

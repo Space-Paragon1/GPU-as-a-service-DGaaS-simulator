@@ -92,7 +92,7 @@ class LookaheadFIFO(SchedulerBase):
 register_scheduler("lookahead", LookaheadFIFO, label="FIFO + lookahead")
 ```
 
-Use `self.fits(job, available_gpus)` rather than comparing GPU counts yourself. On a multi-node cluster it checks for a node with enough free GPUs of a type the job accepts, within its tenant's quota. `available_gpus` alone can't tell you that, because free GPUs spread over several nodes don't help a job that needs them all on one.
+Use `self.fits(job, available_gpus)` rather than comparing GPU counts yourself. On a multi-node cluster it checks for a node with enough free GPUs of a type the job accepts, within its tenant's quota. `available_gpus` alone can't tell you that, because free GPUs spread over several nodes don't help a job that needs them all on one, and free MIG instances only help jobs that need part of a GPU.
 
 You can drive a scheduler by hand to test it. Without a cluster bound to it, `fits` just compares GPU counts:
 
