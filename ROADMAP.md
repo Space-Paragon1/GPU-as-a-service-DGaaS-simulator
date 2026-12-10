@@ -1,6 +1,6 @@
 # GDaaS Simulator Roadmap
 
-Plan for taking the simulator from v0.2.0 to a finished v1.0. Last updated 2026-12-09; the package is now v0.6.0 (Phases 0–4).
+Plan for taking the simulator from v0.2.0 to a finished v1.0. Last updated 2026-12-09; the package is now v0.6.0 (Phases 0–4), and Phase 5 is done apart from the deploy and the v1.0.0 tag.
 
 ## Where things stand
 
@@ -19,7 +19,7 @@ Measured on 16 GPUs, 800 jobs, seed 1, unless noted.
 **Status (2026-12-09):** Phases 0 and 1 (merged in PR #1) fixed #1–#6, #11, #12 and #14. Phase 2
 (PR #2) fixed #7, #8, #9 and #10. Phase 3, the service layer, is done apart from the MIG stretch
 goal. Phase 4, workloads and experiments, is done and fixed #13 with per-run output directories.
-The test suite has 420 tests at 99% coverage. Phase 5, the v1.0 release, is next.
+Phase 5 added the docs, the results write-up and the changelog. The test suite has 435 tests at 99% coverage.
 
 | # | Problem | Evidence | Where |
 |---|---------|----------|-------|
@@ -117,10 +117,10 @@ These features make it a GPU-as-a-Service simulator rather than a generic batch 
 
 ### Phase 5: Ship v1.0
 
-- [ ] **M** Dashboard on the shared runner: `rho` slider, workload knobs, the new fairness tab, a CSV download. Deploy to Streamlit Community Cloud
-- [ ] **M** Docs: a methodology page (model assumptions, metric definitions), "write your own scheduler" tutorial
-- [ ] **M** Results write-up: the headline findings from the final sweep, with plots
-- [ ] **S** `CHANGELOG.md`, tag `v1.0.0`. *Stretch:* publish to PyPI
+- [ ] **M** Dashboard on the shared runner: `rho` slider, workload knobs, the new fairness tab, a CSV download. Deploy to Streamlit Community Cloud. *The dashboard part was done in Phases 1–3. `requirements.txt` lets Streamlit Community Cloud install it, and a clean install from it runs the dashboard. The deploy itself is still to do: it needs the owner's Streamlit account*
+- [x] **M** Docs: a methodology page (model assumptions, metric definitions), "write your own scheduler" tutorial. *[`docs/methodology.md`](docs/methodology.md) and [`docs/custom-scheduler.md`](docs/custom-scheduler.md). The tutorial's code runs in the test suite, which checks its printed output, and `register_scheduler()` was added for it*
+- [x] **M** Results write-up: the headline findings from the final sweep, with plots. *[`docs/results.md`](docs/results.md): six experiments, each a committed config in `experiments/results/`. `python experiments/reproduce.py` regenerates every figure and table in about 80 s*
+- [ ] **S** `CHANGELOG.md`, tag `v1.0.0`. *Stretch:* publish to PyPI. *[`CHANGELOG.md`](CHANGELOG.md) covers 0.2.0 to now. The tag and PyPI are still to do*
 
 ---
 
