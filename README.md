@@ -243,7 +243,13 @@ The loader was validated on the [Alibaba PAI GPU trace](https://github.com/aliba
 
 ### Install
 
-Requires Python 3.10+. The experiment CLI, the dashboard and the experiment configs live in the repository, so install from a clone to use them:
+Requires Python 3.10+. The simulator library is on PyPI:
+
+```bash
+pip install gdaas-sim
+```
+
+The experiment CLI, the dashboard and the experiment configs live in the repository, so install from a clone to use them:
 
 ```bash
 git clone https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator.git
@@ -579,7 +585,7 @@ These change the reported numbers, so results from earlier versions are not comp
 
 ## Roadmap
 
-All five phases of [ROADMAP.md](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/ROADMAP.md) are done. Phases 0–4 covered foundation, trustworthy metrics, scheduler fidelity including preemption, the service layer, and workloads and experiments: arrival patterns, trace replay validated on the Alibaba PAI trace, parallel sweeps with confidence intervals, and 100k-job performance. Phase 5 added the methodology, the scheduler tutorial, the results write-up, the changelog and the [deployed dashboard](https://gpu-as-a-service-dgaas-simulator-8phtppzdt9e8u4ajzs4rhb.streamlit.app/), and was released as v1.0.0. Since then, the optional items have been added too: a warm-up cutoff, Conservative Backfill and MIG partitioning.
+All five phases of [ROADMAP.md](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/ROADMAP.md) are done. Phases 0–4 covered foundation, trustworthy metrics, scheduler fidelity including preemption, the service layer, and workloads and experiments: arrival patterns, trace replay validated on the Alibaba PAI trace, parallel sweeps with confidence intervals, and 100k-job performance. Phase 5 added the methodology, the scheduler tutorial, the results write-up, the changelog and the [deployed dashboard](https://gpu-as-a-service-dgaas-simulator-8phtppzdt9e8u4ajzs4rhb.streamlit.app/), and was released as v1.0.0. The optional items followed in v1.1.0: a warm-up cutoff, Conservative Backfill and MIG partitioning. The package is on [PyPI](https://pypi.org/project/gdaas-sim/).
 
 ---
 

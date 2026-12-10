@@ -4,6 +4,10 @@ All notable changes to this project. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-10
+
+The optional roadmap items: a warm-up cutoff, Conservative Backfill and MIG partitioning. Results without them are unchanged from 1.0.
+
 ### Added
 - A warm-up cutoff, `warmup_jobs` (in a config, as `--warmup_jobs` or in `run_one`). It leaves each run's first N arrivals out of the job statistics and measures utilization and the fair-share gap from the next arrival on, so results describe the steady state rather than the empty cluster at the start. Each run's summary has new `warmup_jobs` and `warmup_time` columns. With the default of 0, results are unchanged.
 - Conservative Backfill, as the `conservative` scheduler (`ConservativeBackfillScheduler`). Every waiting job holds a reservation, so unlike EASY Backfill no job is delayed by one that arrived after it, except for tenants with a quota. The `depth` option limits reservations to the first N waiting jobs, as SLURM's `bf_max_job_test` does; `depth: 1` gives the same schedules as EASY Backfill. It is in the default sweep (now 200 runs), the dashboard and the runtime-estimates results.
@@ -15,6 +19,7 @@ All notable changes to this project. The format follows [Keep a Changelog](https
 ### Changed
 - GPU-time is counted in physical GPUs: a job on a MIG instance holds the instance's share of a GPU in utilization, cost, fair share and wasted GPU-time, and work done counts the share of a GPU a job needs. Without MIG or jobs needing part of a GPU, every result is unchanged.
 - `GPUCluster.total_gpus`, `effective_gpus` and `gpus_by_type()` count physical GPUs; `Node.gpus` and `available_gpus` count devices, where a MIG instance is one.
+- `SchedulerBase.placement_class()` returns a fourth element, the smallest MIG instance a job can use (None without MIG).
 
 ## [1.0.1] - 2026-12-10
 
@@ -99,7 +104,8 @@ The original simulator: a heap-based event engine, seven schedulers (FIFO, SJF, 
 - Fair Share removed jobs from its queue with a linear scan.
 - GPU utilization was always reported as 0.
 
-[Unreleased]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/6a1c2e1...v1.0.0
 [0.6.0]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/201d40a...6a1c2e1
