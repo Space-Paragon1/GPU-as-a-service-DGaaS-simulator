@@ -537,7 +537,7 @@ These change the reported numbers, so results from earlier versions are not comp
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md) for the full plan to v1.0. Done: Phases 0–4 (foundation, trustworthy metrics, scheduler fidelity including preemption, the service layer, and workloads and experiments: arrival patterns, trace replay validated on the Alibaba PAI trace, parallel sweeps with confidence intervals, and 100k-job performance). Phase 5 has added the methodology, the scheduler tutorial, the results write-up and the changelog. Still to come: deploying the dashboard and tagging v1.0.
+All five phases of [ROADMAP.md](ROADMAP.md) are done. Phases 0–4 covered foundation, trustworthy metrics, scheduler fidelity including preemption, the service layer, and workloads and experiments: arrival patterns, trace replay validated on the Alibaba PAI trace, parallel sweeps with confidence intervals, and 100k-job performance. Phase 5 added the methodology, the scheduler tutorial, the results write-up, the changelog and the [deployed dashboard](https://gpu-as-a-service-dgaas-simulator-8phtppzdt9e8u4ajzs4rhb.streamlit.app/), and was released as v1.0.0. The optional items still open are listed there.
 
 ---
 

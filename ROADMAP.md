@@ -1,6 +1,6 @@
 # GDaaS Simulator Roadmap
 
-Plan for taking the simulator from v0.2.0 to a finished v1.0. Last updated 2026-12-09; the package is now v0.6.0 (Phases 0–4), and Phase 5 is done apart from the deploy and the v1.0.0 tag.
+Plan for taking the simulator from v0.2.0 to a finished v1.0. Last updated 2026-12-10. All five phases are done, and v1.0.0 is released.
 
 ## Where things stand
 
@@ -19,7 +19,7 @@ Measured on 16 GPUs, 800 jobs, seed 1, unless noted.
 **Status (2026-12-09):** Phases 0 and 1 (merged in PR #1) fixed #1–#6, #11, #12 and #14. Phase 2
 (PR #2) fixed #7, #8, #9 and #10. Phase 3, the service layer, is done apart from the MIG stretch
 goal. Phase 4, workloads and experiments, is done and fixed #13 with per-run output directories.
-Phase 5 added the docs, the results write-up and the changelog. The test suite has 435 tests at 99% coverage.
+Phase 5 added the docs, the results write-up, the changelog and the deployed dashboard, and was released as v1.0.0. The test suite has 435 tests at 99% coverage. The definition of done below is met. The one metric that doesn't respond to the scheduler, `jain_gpu_time`, is kept only for comparison, and the methodology page says so. The unchecked items that remain are optional: a warm-up cutoff, Conservative Backfill, MIG partitioning and publishing to PyPI.
 
 | # | Problem | Evidence | Where |
 |---|---------|----------|-------|
@@ -120,7 +120,7 @@ These features make it a GPU-as-a-Service simulator rather than a generic batch 
 - [x] **M** Dashboard on the shared runner: `rho` slider, workload knobs, the new fairness tab, a CSV download. Deploy to Streamlit Community Cloud. *The dashboard part was done in Phases 1–3. It's deployed at [gpu-as-a-service-dgaas-simulator-8phtppzdt9e8u4ajzs4rhb.streamlit.app](https://gpu-as-a-service-dgaas-simulator-8phtppzdt9e8u4ajzs4rhb.streamlit.app/), installed from `requirements.txt`, and the README links to it*
 - [x] **M** Docs: a methodology page (model assumptions, metric definitions), "write your own scheduler" tutorial. *[`docs/methodology.md`](docs/methodology.md) and [`docs/custom-scheduler.md`](docs/custom-scheduler.md). The tutorial's code runs in the test suite, which checks its printed output, and `register_scheduler()` was added for it*
 - [x] **M** Results write-up: the headline findings from the final sweep, with plots. *[`docs/results.md`](docs/results.md): six experiments, each a committed config in `experiments/results/`. `python experiments/reproduce.py` regenerates every figure and table in about 80 s*
-- [ ] **S** `CHANGELOG.md`, tag `v1.0.0`. *Stretch:* publish to PyPI. *[`CHANGELOG.md`](CHANGELOG.md) covers 0.2.0 to now. The tag and PyPI are still to do*
+- [x] **S** `CHANGELOG.md`, tag `v1.0.0`. *Stretch:* publish to PyPI. *[`CHANGELOG.md`](CHANGELOG.md) covers 0.2.0 to 1.0.0, and `v1.0.0` is tagged. PyPI is not done yet: the name `gdaas-sim` is free and the package builds and passes `twine check`*
 
 ---
 

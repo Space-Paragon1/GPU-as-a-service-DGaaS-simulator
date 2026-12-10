@@ -4,14 +4,16 @@ All notable changes to this project. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
-Phase 5 of the [roadmap](ROADMAP.md): documentation and results for v1.0.
+## [1.0.0] - 2026-12-10
+
+The first stable release. It completes Phase 5 of the [roadmap](ROADMAP.md): documentation, results and a deployed dashboard.
 
 ### Added
+- The dashboard runs on [Streamlit Community Cloud](https://gpu-as-a-service-dgaas-simulator-8phtppzdt9e8u4ajzs4rhb.streamlit.app/). `requirements.txt` installs it there, or on a deployment of your own.
 - [`docs/methodology.md`](docs/methodology.md): what the simulator models and leaves out, the exact definition of every metric, how confidence intervals are computed, and known limitations.
 - [`docs/custom-scheduler.md`](docs/custom-scheduler.md): a tutorial for writing schedulers, whose code runs as part of the test suite.
 - [`docs/results.md`](docs/results.md): findings from six experiments. `python experiments/reproduce.py` regenerates every figure and table from the configs in `experiments/results/`.
 - `register_scheduler()` adds a custom scheduler to the registry, so `run_one`, sweeps and configs accept it by name. `SchedulerBase` and `RankedScheduler` are exported from the package.
-- `requirements.txt`, so the dashboard can be deployed to Streamlit Community Cloud.
 
 ## [0.6.0] - 2026-12-09
 
@@ -74,7 +76,8 @@ The original simulator: a heap-based event engine, seven schedulers (FIFO, SJF, 
 - Fair Share removed jobs from its queue with a linear scan.
 - GPU utilization was always reported as 0.
 
-[Unreleased]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/6a1c2e1...HEAD
+[Unreleased]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/6a1c2e1...v1.0.0
 [0.6.0]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/201d40a...6a1c2e1
 [0.5.0]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/compare/8396cc5...201d40a
 [0.2.0]: https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/tree/8396cc5
