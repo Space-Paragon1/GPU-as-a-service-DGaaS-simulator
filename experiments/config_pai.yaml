@@ -1,0 +1,32 @@
+# Replay the Alibaba PAI GPU trace (cluster-trace-gpu-v2020) under several schedulers.
+#
+# The trace isn't bundled. Build traces/pai_trace.csv first (see
+# src/gdaas_sim/workloads/pai.py):
+#   mkdir -p traces && cd traces
+#   curl -O https://aliopentrace.oss-cn-beijing.aliyuncs.com/v2020GPUTraces/pai_job_table.tar.gz
+#   curl -O https://aliopentrace.oss-cn-beijing.aliyuncs.com/v2020GPUTraces/pai_task_table.tar.gz
+#   tar -xzf pai_job_table.tar.gz && tar -xzf pai_task_table.tar.gz
+#   python -m gdaas_sim.workloads.pai pai_job_table.csv pai_task_table.csv pai_trace.csv
+#
+# Then, from the repository root:
+#   python experiments/run_experiment.py --config experiments/config_pai.yaml
+
+trace:
+  path: traces/pai_trace.csv
+  time_scale: 0.0166666667   # the trace is in seconds; simulate in minutes
+  max_gpus: 8                # skip jobs wider than a node (about 7% of them)
+
+# Each seed replays a different window of 20,000 consecutive jobs. Arrivals are
+# rescaled to each load point, keeping the trace's own bursts and daily cycle.
+n_jobs: 20000
+seeds: [1, 2, 3, 4, 5]
+loads: [0.7, 0.85, 0.95]
+
+cluster:
+  nodes:
+    - {nodes: 32, gpus_per_node: 8}
+
+schedulers: [fifo, sjf, fair, priority, rr, backfill]
+
+outdir: experiments/out
+run_name: pai

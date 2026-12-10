@@ -155,7 +155,7 @@ class WorkloadConfig:
                 for types in (self.gpu_type_choices or ((),))}
 
     def describe(self) -> str:
-        return f"synthetic, {self.arrival_pattern} arrivals"
+        return f"synthetic, {self.n_jobs:,} per run, {self.arrival_pattern} arrivals"
 
     def generate(self) -> List[Job]:
         """The jobs for one run (see generate_synthetic)."""

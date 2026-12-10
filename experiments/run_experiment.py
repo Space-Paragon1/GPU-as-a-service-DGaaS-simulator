@@ -298,8 +298,7 @@ def main(argv: Optional[List[str]] = None) -> pd.DataFrame:
     capacity = cluster.effective_gpus
     console.print(
         f"\n[dim]Cluster:[/dim] [bold]{cluster.describe()}[/bold]  "
-        f"[dim]Jobs:[/dim] [bold]{workload.describe()}"
-        f"{f', {cfg.n_jobs} per run' if cfg.n_jobs else ''}[/bold]\n"
+        f"[dim]Jobs:[/dim] [bold]{workload.describe()}[/bold]\n"
         f"[dim]Runs:[/dim] [bold]{total_runs}[/bold]  "
         f"[dim]Workers:[/dim] [bold]{workers}[/bold]  "
         f"[dim]Output:[/dim] [bold]{run_dir}[/bold]\n"

@@ -17,7 +17,8 @@ schedulers:
   - priority-preempt
   - edf-preempt
 
-seeds: [1, 2, 3]
+# Results are reported as the mean over seeds with a 95% confidence interval
+seeds: [1, 2, 3, 4, 5]
 
 # Offered load rho = GPU demand arriving per time unit / GPUs in the cluster.
 # Keep it below 1.0: above that the queue grows without bound.
@@ -33,6 +34,13 @@ workload:
   interactive_frac: 0.25
   # tenant_mix: [0.7, 0.2, 0.1]   # one heavy tenant, two light ones
   # estimate_factor: 3.0          # users overestimate runtimes by up to 3x
+  # arrival_pattern: bursty       # or poisson (default), diurnal
+
+# Or replay a recorded trace instead of the workload section (see
+# experiments/config_pai.yaml and gdaas_sim/workloads/trace.py):
+# trace:
+#   path: my_trace.csv
+#   columns: {arrival_time: submit_time, duration: run_time, gpus_required: num_gpus}
 
 # Optional constructor arguments per scheduler, e.g.:
 # scheduler_params:
@@ -56,4 +64,8 @@ engine:
 #   gpu_types:                   # override or add types
 #     H100: {speed: 2.0, price: 1.8}
 
+# Each run writes config.yaml, run.json, results.csv, summary.csv and plots to
+# a new directory under outdir
 outdir: experiments/out
+# run_name: baseline              # appended to that directory's name
+# workers: 4                      # parallel processes (default: one per CPU)

@@ -247,3 +247,12 @@ def test_patterns_leave_other_job_attributes_unchanged():
 def test_bad_arrival_settings_raise(kwargs):
     with pytest.raises(ValueError):
         WorkloadConfig(**kwargs)
+
+
+def test_workload_interface_shared_with_traces():
+    cfg = WorkloadConfig(n_jobs=1200, arrival_pattern="bursty", gpu_req_choices=(1, 2),
+                         gpu_type_choices=((), ("H100",)))
+    assert cfg.describe() == "synthetic, 1,200 per run, bursty arrivals"
+    assert cfg.mean_rate == cfg.arrival_rate
+    assert cfg.requirements() == {(1, ()), (2, ()), (1, ("H100",)), (2, ("H100",))}
+    assert len(cfg.generate()) == 1200

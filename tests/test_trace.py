@@ -291,3 +291,18 @@ def test_pai_cli_output_loads_as_a_trace(pai_tables, tmp_path, capsys):
     assert [(j.job_id, j.gpus_required, j.tenant_id) for j in jobs] == [
         ("j2", 1, "u2"), ("j1", 2, "u1")]
     assert pd.read_csv(out)["gpus_required"].tolist() == [0.25, 2.0]
+
+
+def test_example_pai_config_is_valid(tmp_path):
+    import yaml
+
+    repo = __import__("pathlib").Path(__file__).resolve().parent.parent
+    data = yaml.safe_load((repo / "experiments" / "config_pai.yaml").read_text())
+    # A small stand-in for the converted trace, in the converter's output format
+    data["trace"]["path"] = write_csv(tmp_path / "pai.csv", "\n".join(
+        ["job_id,arrival_time,duration,gpus_required,tenant_id,trace_gpu_type"]
+        + [f"j{i},{i * 60},{300 + i},{(i % 9) + 0.5},u{i % 4},T4" for i in range(50)]))
+    data["n_jobs"] = 10
+    cfg = ExperimentConfig(**data)
+    assert cfg.n_points == 3 and len(cfg.build_workloads()) == 15
+    assert cfg.base_workload().table.skipped == {"more than 8 GPUs": 5}  # 8.5 rounds up
