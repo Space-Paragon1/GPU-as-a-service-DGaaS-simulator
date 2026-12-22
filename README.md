@@ -1,10 +1,16 @@
 # GDaaS Simulator
 
+[![PyPI](https://img.shields.io/pypi/v/gdaas-sim)](https://pypi.org/project/gdaas-sim/)
+
 > **GPU-as-a-Service Discrete-Event Simulator** — a research-grade framework for studying GPU cluster scheduling, multi-tenant fairness, SLA enforcement, cost, and utilization tradeoffs on clusters of typed GPU nodes.
 
 Built in Python 3.10+ with **no simulation framework dependencies** — just a heap-based event loop, pluggable schedulers, and clean metrics collection.
 
-**[Try the live dashboard](https://gpu-as-a-service-dgaas-simulator-8phtppzdt9e8u4ajzs4rhb.streamlit.app/)** · **Documentation:** [Results](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/docs/results.md) · [Methodology](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/docs/methodology.md) (model, assumptions, metric definitions) · [Write your own scheduler](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/docs/custom-scheduler.md) · [Changelog](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/CHANGELOG.md) · [Roadmap](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/ROADMAP.md)
+```bash
+pip install gdaas-sim
+```
+
+**[PyPI package](https://pypi.org/project/gdaas-sim/)** · **[Try the live dashboard](https://gpu-as-a-service-dgaas-simulator-8phtppzdt9e8u4ajzs4rhb.streamlit.app/)** · **Documentation:** [Results](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/docs/results.md) · [Methodology](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/docs/methodology.md) (model, assumptions, metric definitions) · [Write your own scheduler](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/docs/custom-scheduler.md) · [Changelog](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/CHANGELOG.md) · [Roadmap](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/ROADMAP.md)
 
 ## Results
 
