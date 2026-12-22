@@ -1,6 +1,9 @@
 # GDaaS Simulator
 
 [![PyPI](https://img.shields.io/pypi/v/gdaas-sim)](https://pypi.org/project/gdaas-sim/)
+[![Live dashboard](https://img.shields.io/badge/Streamlit-live%20dashboard-FF4B4B?logo=streamlit&logoColor=white)](https://gpu-as-a-service-dgaas-simulator-8phtppzdt9e8u4ajzs4rhb.streamlit.app/)
+
+**Live dashboard:** https://gpu-as-a-service-dgaas-simulator-8phtppzdt9e8u4ajzs4rhb.streamlit.app/
 
 > **GPU-as-a-Service Discrete-Event Simulator** — a research-grade framework for studying GPU cluster scheduling, multi-tenant fairness, SLA enforcement, cost, and utilization tradeoffs on clusters of typed GPU nodes.
 
@@ -10,7 +13,7 @@ Built in Python 3.10+ with **no simulation framework dependencies** — just a h
 pip install gdaas-sim
 ```
 
-**[PyPI package](https://pypi.org/project/gdaas-sim/)** · **[Try the live dashboard](https://gpu-as-a-service-dgaas-simulator-8phtppzdt9e8u4ajzs4rhb.streamlit.app/)** · **Documentation:** [Results](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/docs/results.md) · [Methodology](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/docs/methodology.md) (model, assumptions, metric definitions) · [Write your own scheduler](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/docs/custom-scheduler.md) · [Changelog](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/CHANGELOG.md) · [Roadmap](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/ROADMAP.md)
+**[PyPI package](https://pypi.org/project/gdaas-sim/)** · **Documentation:** [Results](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/docs/results.md) · [Methodology](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/docs/methodology.md) (model, assumptions, metric definitions) · [Write your own scheduler](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/docs/custom-scheduler.md) · [Changelog](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/CHANGELOG.md) · [Roadmap](https://github.com/Space-Paragon1/GPU-as-a-service-DGaaS-simulator/blob/master/ROADMAP.md)
 
 ## Results
 
@@ -130,7 +133,7 @@ cluster:
 
 The figures are illustrative relative values, not benchmarks or list prices; override or add types with `cluster.gpu_types`. Job durations are measured on a speed-1.0 GPU, and a job on an H100 finishes in half the time. Jobs can be limited to certain types with `workload.gpu_type_choices`, e.g. `[[], [H100], [H100, A100]]` (an empty list means any type). Offered load is measured against the cluster's capacity in speed-1.0 GPUs.
 
-**Fragmentation matters.** At load 0.85, splitting 16 GPUs into 4 nodes of 4 raises FIFO's average wait from 3.2 to 17.6 time units: free GPUs end up scattered across nodes, and the head job blocks the queue. EASY Backfill barely notices (2.6 → 2.8), because it fills those scattered GPUs with small jobs. Best-fit placement, which packs nodes and keeps whole nodes free for wide jobs, gave a lower average wait than worst-fit for every scheduler and node layout tested.
+**Fragmentation matters.** At load 0.85, splitting 16 GPUs into 4 nodes of 4 raises FIFO's average wait from 9.3 to 43.6 time units (10 seeds, best fit): free GPUs end up scattered across nodes, and the head job blocks the queue. EASY Backfill barely notices (6.6 → 6.5), because it fills those scattered GPUs with small jobs. Best-fit placement, which packs nodes and keeps whole nodes free for wide jobs, gave a lower average wait than worst-fit for every scheduler and node layout tested.
 
 ### MIG: jobs smaller than a GPU
 
